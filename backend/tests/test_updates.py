@@ -205,3 +205,55 @@ def test_update_keeps_platforms_when_assets_unrecognized(tmp_path):
     assert json.loads(db.get_project(keep["id"])["platforms"]) == ["Windows", "macOS"]
     assert json.loads(db.get_project(bump["id"])["platforms"]) == ["Linux"]
     db.close()
+
+
+def test_project_update_job_respects_batch_and_skips_when_running(tmp_path, monkeypatch):
+    """定时自动更新任务：按 batch 取增量、撞上运行中则跳过（2026-11 新增）。
+
+    调度器每 auto_update_hours 小时跑一次 `_project_update_job`，
+    不能像手动检查那样一次查全库 2008 个项目（会打满 API 配额），
+    也不能和手动检查并发打同一批仓库。
+    """
+    from app import main
+
+    col, db, client = _mk_collector(tmp_path)
+    # 3 个项目，batch=2 → 每轮只应查 2 个
+    for name in ("org/a", "org/b", "org/c"):
+        _seed(db, name, tag="v1.0")
+    client.releases["org/a"] = {"tag_name": "v1.1"}
+
+    monkeypatch.setattr(main.state, "collector", col, raising=False)
+    cfg = Config()
+    cfg.auto_update_batch = 2
+    monkeypatch.setattr(main.state, "cfg", cfg, raising=False)
+
+    main._project_update_job()
+
+    rounds = db.list_update_rounds(10)
+    assert rounds[0]["scope"] == "incremental"
+    assert rounds[0]["stats"]["total"] == 2, (
+        f"batch=2 但检查了 {rounds[0]['stats']} 个项目"
+    )
+    db.close()
+
+
+def test_project_update_job_skips_when_another_round_running(tmp_path, monkeypatch):
+    """手动全库检查进行中时，定时轮必须直接跳过（不并发打同一批仓库）。"""
+    from app import main
+
+    col, db, client = _mk_collector(tmp_path)
+    _seed(db, "org/a", tag="v1.0")
+
+    monkeypatch.setattr(main.state, "collector", col, raising=False)
+    cfg = Config()
+    monkeypatch.setattr(main.state, "cfg", cfg, raising=False)
+
+    # 伪造一个 running 的更新轮次
+    db.create_update_round("2026-11-07 00:00:00", scope="full")
+    assert col.is_update_running() is True
+
+    before = len(db.list_update_rounds(10))
+    main._project_update_job()
+    after = len(db.list_update_rounds(10))
+    assert after == before, "运行中时不应新开轮次"
+    db.close()

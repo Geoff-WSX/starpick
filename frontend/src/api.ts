@@ -119,6 +119,10 @@ export interface Project {
    * 非 github 时：卡片显示来源徽标，下载/README 镜像加速需旁路（镜像只服务 GitHub）。
    */
   source: string
+  /** 「不感兴趣」标记：默认列表不含隐藏项目，仅「显示已隐藏」视图返回它们 */
+  hidden?: boolean
+  /** 真有中文 README（readme_zh 非空）：与 zh_friendly 两套口径，卡片徽标据此区分 */
+  has_zh_readme?: boolean
 }
 
 export interface ProjectDetail extends Project {
@@ -216,6 +220,8 @@ export async function fetchProjects(params: {
   platform?: string
   /** 按来源平台过滤（github/codeberg/gitee）；空 = 全部来源 */
   source?: string
+  /** 「显示已隐藏」：传 '1' 时列表只用于恢复入口（看/取消隐藏） */
+  show_hidden?: string
   page: number
   page_size: number
   sort: string
@@ -228,6 +234,7 @@ export async function fetchProjects(params: {
   if (params.zh) q.set('zh', params.zh)
   if (params.platform) q.set('platform', params.platform)
   if (params.source) q.set('source', params.source)
+  if (params.show_hidden) q.set('show_hidden', params.show_hidden)
   q.set('page', String(params.page))
   q.set('page_size', String(params.page_size))
   q.set('sort', params.sort)
@@ -458,6 +465,20 @@ export interface HealthSnapshot {
   has_update: number
   latest_tag: string
   checked_at: string
+}
+
+/** 「不感兴趣」：隐藏/恢复项目。隐藏只影响展示面，不删数据、不动收藏。 */
+export async function setProjectHidden(projectId: number, hidden: boolean): Promise<{ status: string; hidden: boolean }> {
+  const resp = await fetch(`/api/projects/${projectId}/hidden`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hidden }),
+  })
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null)
+    throw new Error(body?.detail ?? `HTTP ${resp.status}`)
+  }
+  return resp.json()
 }
 
 export async function addFavorite(projectId: number): Promise<{ status: string; group_name: string }> {

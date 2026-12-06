@@ -116,7 +116,7 @@ All in `backend/config.yaml` (restart to apply; invalid config refuses startup):
 | Block | Keys | Notes |
 | --- | --- | --- |
 | `server` | `host` / `port` | Localhost default 127.0.0.1:8000 |
-| `schedule` | `discovery_created_hours` / `timezone` | Discovery look-back window and timezone (collection is manual only) |
+| `schedule` | `discovery_created_hours` / `timezone` / `auto_update_hours` / `auto_update_batch` | Discovery window, timezone, and project-release auto-check frequency (collection is still manual) |
 | `github` | `token_env` / `search_rate_per_minute` / `request_timeout` / `retry_max` / `mirror_enabled` / `mirror_prefixes` | Quotas, timeouts, retries, mirror list |
 | `filter` | `min_stars`(200) / `max_inactive_days`(90) / `zh_weight` | Filter thresholds (`require_zh` removed 2026-11: it never took effect — Chinese-friendliness is weighting only) |
 | `dedup` | `re_recommend_on_major_update` / `rounds_retention` | Dedup & re-recommendation |
@@ -176,7 +176,7 @@ Logs: `logs/kazumi.log` (5MB × 5 rotation, single-line JSON, timestamped).
                             └───────────────────┘
 ```
 
-Three one-way layers: collection writes the DB → API reads the DB → frontend calls the API only. Language tags (zh/en) are determined at ingest time; 181 unit/contract tests.
+Three one-way layers: collection writes the DB → API reads the DB → frontend calls the API only. Language tags (zh/en) are determined at ingest time; 202 unit/contract tests.
 
 ## Directory layout
 
@@ -195,7 +195,7 @@ QuanWangSouSuo/
 │   │   ├── collector.py    # Collection pipeline (reentrancy/dedup/concurrency/progress)
 │   │   ├── desktop.py      # Desktop shell (pywebview + programmatic uvicorn)
 │   │   └── paths.py        # Data/resource path layer (frozen/dev modes)
-│   └── tests/              # 181 unit/contract tests
+│   └── tests/              # 202 unit/contract tests
 ├── frontend/
 │   ├── src/                # Vue3 + TS source (list + detail)
 │   └── dist/               # Build output (served by backend)
@@ -206,7 +206,7 @@ QuanWangSouSuo/
 ## Development
 
 ```bash
-# Backend tests (181)
+# Backend tests (202)
 cd backend && python -m pytest tests -q
 
 # Frontend build (must rebuild after frontend changes; backend serves dist/)

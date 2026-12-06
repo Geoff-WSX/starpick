@@ -119,7 +119,7 @@ README、图片、下载直链自动走国内镜像加速（gh-proxy.com / ghpro
 | 配置块 | 关键项 | 说明 |
 | --- | --- | --- |
 | `server` | `host` / `port` | 仅本机访问默认 127.0.0.1:8000 |
-| `schedule` | `discovery_created_hours` / `timezone` | 发现轮回看窗口与时区（采集均为手动触发） |
+| `schedule` | `discovery_created_hours` / `timezone` / `auto_update_hours` / `auto_update_batch` | 发现轮窗口、时区、项目更新自动检查频率（采集仍手动触发） |
 | `github` | `token_env` / `search_rate_per_minute` / `request_timeout` / `retry_max` / `mirror_enabled` / `mirror_prefixes` | 配额、超时、重试、镜像列表 |
 | `filter` | `min_stars`(200) / `max_inactive_days`(90) / `zh_weight` | 筛选阈值（`require_zh` 已于 2026-11 删除：从未生效，「中文友好」始终只做加权） |
 | `dedup` | `re_recommend_on_major_update` / `rounds_retention` | 去重与再推荐策略 |
@@ -176,7 +176,7 @@ Token 只放 `backend/.env`（已 gitignore）或设置页保存，绝不写配�
                             └───────────────────┘
 ```
 
-三层单向依赖：采集只写库 → API 只读库 → 前端只调 API。语言标记（zh/en）入库时按简介判定；181 项单元/契约测试。
+三层单向依赖：采集只写库 → API 只读库 → 前端只调 API。语言标记（zh/en）入库时按简介判定；202 项单元/契约测试。
 
 ## 目录结构
 
@@ -195,7 +195,7 @@ QuanWangSouSuo/
 │   │   ├── collector.py    # 采集流水线（防重入/去重/并发/进度）
 │   │   ├── desktop.py      # 桌面壳（pywebview + 程序化 uvicorn）
 │   │   └── paths.py        # 数据/资源路径层（冻结/开发双模式）
-│   └── tests/              # 181 项单元/契约测试
+│   └── tests/              # 202 项单元/契约测试
 ├── frontend/
 │   ├── src/                # Vue3 + TS 源码（列表 + 详情）
 │   └── dist/               # 构建产物（由后端托管）
@@ -206,7 +206,7 @@ QuanWangSouSuo/
 ## 开发命令
 
 ```bash
-# 后端测试（181 项）
+# 后端测试（202 项）
 cd backend && python -m pytest tests -q
 
 # 前端构建（改完前端必须 build，后端托管的是 dist/）

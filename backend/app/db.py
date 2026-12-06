@@ -201,6 +201,15 @@ _SCHEMAS: list[str] = [
     """
     CREATE INDEX IF NOT EXISTS idx_projects_source ON projects(source);
     """,
+    # v22：「不感兴趣」隐藏标记。推荐系统原先没有任何用户反馈入口——分类
+    # 准确率只能靠作者手动修关键词表，用户看到不想看的项目唯一手段是
+    # 「清除分类项目」整批删（不可逆）。hidden 让用户逐个排除：
+    # 列表/搜索/精选/相似推荐/计数全部默认排除，筛选区「显示已隐藏」可看可恢复。
+    # 不影响 favorites（收藏是用户主动行为，隐藏不代删收藏）。
+    """
+    ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX IF NOT EXISTS idx_projects_hidden ON projects(hidden);
+    """,
 ]
 
 # 列表查询只取展示所需列，避免拖读 readme/readme_zh/readme_en 等大字段
@@ -209,7 +218,10 @@ _LIST_COLS = (
     "id, full_name, name, owner, description, homepage, stars, language, pushed_at, "
     "html_url, topics, platforms, system_requirements, download_url, zh_friendly, "
     "category, major_version, lang, assets, assets_probed, "
-    "first_seen_at, last_recommended_at, categories, source"
+    "first_seen_at, last_recommended_at, categories, source, hidden, "
+    # 中文 README 标记（与「中文友好」是两套口径）：卡片徽标据此区分
+    # 「中文文档」（真有 readme_zh）与「中文友好」（仅简介/README 含中文）
+    "(readme_zh IS NOT NULL AND readme_zh != '') AS has_zh_readme"
 )
 
 
@@ -733,7 +745,7 @@ class Database:
         seen: dict[int, set[str]] = {}
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, category, categories FROM projects"
+                "SELECT id, category, categories FROM projects WHERE hidden=0"
             ).fetchall()
         for r in rows:
             mine: set[str] = set()
@@ -978,23 +990,47 @@ class Database:
             self._conn.commit()
             return True
 
-    def count_projects(self) -> int:
+    def count_projects(self, include_hidden: bool = True) -> int:
+        """项目总数。
+
+        `include_hidden=False` = 只数可见项目（首页「共 N 个项目」与自动刷新信号用）；
+        备份空库判断、/health 探活等**必须用真总数**（用户全隐藏 ≠ 库是空的）。
+        """
+        sql = "SELECT COUNT(*) FROM projects"
+        if not include_hidden:
+            sql += " WHERE hidden=0"
         with self._lock:
-            return self._conn.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+            return self._conn.execute(sql).fetchone()[0]
+
+    def count_hidden(self) -> int:
+        """已隐藏项目数（筛选区「显示已隐藏」chip 的计数）。"""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM projects WHERE hidden=1").fetchone()[0]
+
+    def set_hidden(self, project_id: int, hidden: bool) -> bool:
+        """标记/取消标记「不感兴趣」。返回是否真的改了（项目不存在返回 False）。"""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE projects SET hidden=? WHERE id=?",
+                (1 if hidden else 0, project_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def count_projects_with_assets(self) -> int:
-        """已有安装包记录的项目数（assets 探测回填的变更信号，供前端自动刷新）。"""
+        """已有安装包记录的**可见**项目数（assets 探测回填的变更信号，供前端自动刷新）。"""
         with self._lock:
             return self._conn.execute(
                 "SELECT COUNT(*) FROM projects "
-                "WHERE assets IS NOT NULL AND assets != '' AND assets != '[]'"
+                "WHERE hidden=0 AND assets IS NOT NULL AND assets != '' AND assets != '[]'"
             ).fetchone()[0]
 
     def count_projects_pending_probe(self) -> int:
-        """尚未探测过 release 的项目数（顶栏「安装包检测 N/M」进度分子分母用）。"""
+        """尚未探测过 release 的**可见**项目数（顶栏「安装包检测 N/M」进度分子分母用）。"""
         with self._lock:
             return self._conn.execute(
-                "SELECT COUNT(*) FROM projects WHERE COALESCE(assets_probed, 0)=0"
+                "SELECT COUNT(*) FROM projects WHERE hidden=0 AND COALESCE(assets_probed, 0)=0"
             ).fetchone()[0]
 
     def source_counts(self) -> dict[str, int]:
@@ -1005,7 +1041,7 @@ class Database:
         """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT source, COUNT(*) AS cnt FROM projects GROUP BY source"
+                "SELECT source, COUNT(*) AS cnt FROM projects WHERE hidden=0 GROUP BY source"
             ).fetchall()
         return {(r["source"] or "github"): r["cnt"] for r in rows}
 
@@ -1014,16 +1050,20 @@ class Database:
                         lang: str = "", page: int = 1, page_size: int = 20,
                         sort: str = "stars", new_since: str = "",
                         zh_friendly_only: bool = False,
-                        platform: str = "", source: str = "") -> tuple[list[sqlite3.Row], int]:
+                        platform: str = "", source: str = "",
+                        show_hidden: bool = False) -> tuple[list[sqlite3.Row], int]:
         """按分类/语言/关键词查询，返回 (行列表, 总数)。keyword 对 name/description 做 LIKE 匹配。
 
         new_since 非空时仅返回该时间之后首次入库的项目（新增高亮筛选）。
         zh_friendly_only 只保留「中文友好」标记的项目（首页筛选用）。
         platform 非空时按平台过滤（platforms JSON 数组包含该平台，如 Windows/macOS/Android）。
         source 非空时按来源平台过滤（github / codeberg / gitee）。
+        show_hidden=False（默认）排除「不感兴趣」隐藏的项目；True = **只看隐藏**
+        （筛选区「显示已隐藏」的恢复视图），不是「含隐藏的全集」。
         sort：stars=Star 数 / recent=最近活跃（pushed_at）/ new=最近入库（first_seen_at）。
         """
         clauses, params = [], []
+        clauses.append("hidden=1" if show_hidden else "hidden=0")
         if category:
             # 主分类命中或附加分类命中（跨界项目可在任意标注分类下被筛出）
             clauses.append("(category=? OR categories LIKE ? ESCAPE '\\')")
@@ -1082,18 +1122,18 @@ class Database:
             hi = int(stars * 5) + 1
             rows = self._conn.execute(
                 f"SELECT {_LIST_COLS} FROM projects "
-                "WHERE category=? AND stars BETWEEN ? AND ? AND id!=? "
+                "WHERE category=? AND stars BETWEEN ? AND ? AND id!=? AND hidden=0 "
                 "ORDER BY stars DESC LIMIT ?",
                 (category, lo, hi, project_id, limit),
             ).fetchall()
             return [dict(r) for r in rows]
 
     def owner_projects(self, owner: str, project_id: int, limit: int = 5) -> list[dict]:
-        """同作者其它项目（按 star 排序，排除当前项目）。"""
+        """同作者其它项目（按 star 排序，排除当前项目与已隐藏项目）。"""
         with self._lock:
             rows = self._conn.execute(
                 f"SELECT {_LIST_COLS} FROM projects "
-                "WHERE owner=? AND id!=? ORDER BY stars DESC LIMIT ?",
+                "WHERE owner=? AND id!=? AND hidden=0 ORDER BY stars DESC LIMIT ?",
                 (owner, project_id, limit),
             ).fetchall()
             return [dict(r) for r in rows]
@@ -1162,9 +1202,10 @@ class Database:
             ).fetchall()
 
     def count_has_update(self) -> int:
+        """有新版标记的**可见**项目数（更新历史弹窗统计用）。"""
         with self._lock:
             row = self._conn.execute(
-                "SELECT COUNT(*) AS c FROM projects WHERE has_update=1"
+                "SELECT COUNT(*) AS c FROM projects WHERE has_update=1 AND hidden=0"
             ).fetchone()
             return int(row["c"] or 0)
 
@@ -1362,7 +1403,7 @@ class Database:
         （实测连续三天完全相同）。留空 = 不排除（老行为，测试与「换一批」用）。
         """
         sql = ("SELECT id, category, stars, pushed_at, zh_friendly, has_update "
-               "FROM projects WHERE stars >= ?")
+               "FROM projects WHERE stars >= ? AND hidden=0")
         params: list = [min_stars]
         if exclude_picked_since:
             sql += (" AND id NOT IN (SELECT project_id FROM daily_picks "
@@ -1376,7 +1417,7 @@ class Database:
                        exclude_picked_since: str = "") -> int:
         """候选池剩余数量（精选池用光前的兜底判断：不够就重置窗口）。"""
         with self._lock:
-            sql = "SELECT COUNT(*) AS c FROM projects WHERE stars >= ?"
+            sql = "SELECT COUNT(*) AS c FROM projects WHERE stars >= ? AND hidden=0"
             params: list = [min_stars]
             if exclude_picked_since:
                 sql += (" AND id NOT IN (SELECT project_id FROM daily_picks "
@@ -1394,7 +1435,7 @@ class Database:
                 "SELECT id, full_name, name, owner, description, category, stars, "
                 "language, zh_friendly, has_update, "
                 "(SELECT 1 FROM favorites f WHERE f.project_id = projects.id) AS is_favorite "
-                "FROM projects WHERE stars >= 20 ORDER BY RANDOM() LIMIT ?",
+                "FROM projects WHERE stars >= 20 AND hidden=0 ORDER BY RANDOM() LIMIT ?",
                 (count,),
             ).fetchall()
             out = []

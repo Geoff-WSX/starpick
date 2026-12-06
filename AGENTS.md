@@ -1,6 +1,6 @@
 # AGENTS.md — STARPICK（QuanWangSouSuo）
 
-STARPICK 是一个多平台开源项目发现与下载引导工具：用户在采集中心手动触发搜索 GitHub、Codeberg、Gitee 项目，按分类入库（SQLite），FastAPI 提供 JSON API 并托管 Vue3 前端构建产物。**采集与项目更新检查均为手动触发（2026-10-24 起），调度器只留数据库备份与应用自更新两个后台任务。**
+STARPICK 是一个多平台开源项目发现与下载引导工具：用户在采集中心手动触发搜索 GitHub、Codeberg、Gitee 项目，按分类入库（SQLite），FastAPI 提供 JSON API 并托管 Vue3 前端构建产物。**采集仍为纯手动触发；调度器跑三个后台任务：数据库备份、应用自更新检查（6h）、已入库项目的 release 自动检查（2026-11 新增，默认 6h 一轮、每轮 30 个）。**
 
 ## 技术栈
 
@@ -14,7 +14,7 @@ STARPICK 是一个多平台开源项目发现与下载引导工具：用户在�
 # 一键启动（自动建 backend/.venv、装依赖、构建前端、开浏览器）
 ./start.sh                      # 服务地址 http://127.0.0.1:8000，停止用 pkill -f 'uvicorn app.main:app'
 
-# 后端测试（181 项，2026-10-28 实测全绿；必须用 venv 里的 python）
+# 后端测试（202 项，2026-12-07 实测全绿；必须用 venv 里的 python）
 cd backend && .venv/bin/python -m pytest tests -q
 cd backend && .venv/bin/python -m pytest tests/test_collector.py -q   # 单文件更快迭代
 
@@ -53,7 +53,7 @@ backend/
 │   ├── desktop.py       # 桌面壳：pywebview 窗口 + 程序化 uvicorn
 │   ├── paths.py         # 数据/资源路径层（冻结/开发双模式）
 │   └── picker.py        # 每日精选
-└── tests/               # pytest 单元/契约测试（181 项）
+└── tests/               # pytest 单元/契约测试（202 项）
 frontend/src/
 ├── views/               # ProjectList（榜单+采集中心入口）、ProjectDetail（详情）
 ├── components/          # AppHeader/BaseSelect/CollectModal/CategoryCleanupModal/DownloadPicker/FavoritesModal/RoundsModal/SettingsModal/UpdatesModal/ProjectCard
@@ -86,13 +86,14 @@ packaging/               # 桌面打包：spec/双平台构建脚本/Inno 配置
 - **silentReload 的守卫**：仅第一页且无分类/关键词/新增/平台筛选时生效（翻页深处/带筛选不打扰，避免跳页）；无变化判定用签名 `id:assets数:probed位` 逐项拼接比对——**别改成 Set 包含判定**（新项目 star 少排尾页时第一页 id 完全一致但 total 已变，Set 判定会误判"无变化"，实测踩过）。
 - **安装包三态**：`assets 非空`→「下载版本 · N 个」；`assets 空且 assets_probed`→只有复制提示词；`assets 空且未探测`→「安装包检测中…」标签（`.probe-chip` 样式，点击经 `starpick:open-collect` 事件由 AppHeader 打开采集中心）。`assets_probed` 已进 `_LIST_COLS` 与 `ProjectOut`，详情页主按钮同三态。
 - 顶栏状态行在有未探测项目时显示「安装包检测 已完成/总数」，未配 Token 追加限速提示；全部探测完自动隐藏。
-- 两个事件名 `starpick:projects-changed` / `starpick:open-collect` 是 window 级全局契约，广播端（AppHeader）与监听端要同时改。
+- 三个 window 级事件名是全局契约，广播端与监听端要同时改：`starpick:projects-changed` / `starpick:open-collect` / `starpick:favorite-changed`（2026-11 新增，detail 是 `{id, favorite}`——同一项目既有精选条入口又有列表卡片入口，一处点收藏另一处必须同步，两处都监听并就地翻转，不重拉接口）。
 
 ## 平台筛选（2026-10-27 落地）
 
 - 筛选区「平台」组：Windows/macOS/Linux/Android/iOS/Web/Docker，与分类平级可叠加，URL 参数 `platform`，再点同平台取消。
 - 后端 `search_projects(platform=...)` 用 **带引号 LIKE `%"Windows"%`** 精确匹配 platforms JSON 数组——裸 LIKE 会让 Web 命中 Windows，测试锁定了该行为。
-- 语言组「中文」是**中文友好口径**（`zh=1`，含简介英文但中文友好的项目，约 430 个），不是简介语言判定；「英文」才是 `lang=en`。组内严格单选（`isLangActive`）。
+- 语言组「中文」是**中文友好口径**（`zh=1`，含简介英文但中文友好的项目，2026-12 实测 589 个），不是简介语言判定；「英文」才是 `lang=en`。组内严格单选（`isLangActive`）。
+- **中文友好 ≠ 有中文 README**：全库仅 188 个项目真有 `readme_zh`，其余是「简介中文、README 英文」。两个口径不同，别把「中文友好」当「有中文文档」去"修复"或改判定逻辑（`detect_zh_friendly` 判的是简介/README 含中文，语义没错，是标签容易误读）。
 
 ## 多平台采集（2026-11 落地，GitHub / Codeberg / Gitee）
 
@@ -111,7 +112,7 @@ packaging/               # 桌面打包：spec/双平台构建脚本/Inno 配置
 - **镜像必须按来源旁路**：`canMirror()` → 只有 github 能拼 gh-proxy 前缀。涉及 4 处——`DownloadPicker.mirrorUrl`、`ProjectDetail.mirrorUrl`、`installPrompt.ts`（非 GitHub **整段跳过**「GitHub 访问加速」）、`resolveReadme` 的 raw 图片链接。给 Codeberg 链接拼镜像前缀只会得到 404。
 - **`_to_candidate` 的 stars 兼容**：GitHub API 字段是 `stargazers_count`，平台客户端统一映射成 `stars`。只读前者会让所有非 GitHub 候选恒 0 星（已修，勿再改回）。
 - **Codeberg API 实测约束**：搜索 `q` 是短语匹配（`video player` 返 0）、中文关键词无索引（`q=视频` 恒空）、`limit` 上限 50、限流 2000 次/10 分钟（比 GitHub 匿名宽松得多）；README 走 `/api/v1/repos/{owner}/{repo}/raw/README.md` 自动用默认分支且不占配额；无 `/releases/latest` 端点，要从 `/releases` 数组里挑非 draft/prerelease 的第一条。
-- **前端来源筛选组**：位置在「平台」之后，整组仅在库内存在非 GitHub 项目时渲染（`/api/categories` 附带 `sources` 计数决定）。GitHub 项目**不显示来源徽标**（1945 条存量标了只是噪音），只有非 GitHub 才出现 `.source-badge`。
+- **前端来源筛选组**：位置在「平台」之后，整组仅在库内存在非 GitHub 项目时渲染（`/api/categories` 附带 `sources` 计数决定）。GitHub 项目**不显示来源徽标**（存量约两千个 GitHub 项目标了只是噪音），只有非 GitHub 才出现 `.source-badge`。
 - **Gitee 专属约束（2026-11 接入）**：
   - **搜索必须 Token**：匿名调 `/search/repositories` 返回**空数组 `[]`（HTTP 200，不是报错）**，带无效 Token 才返 401。所以 `build_platform_clients` 在 `cfg.gitee_token` 为空时**根本不实例化** Gitee（否则白跑一轮静默得 0 结果），前端通过 `missing_source_requirements()` → `/api/categories` 的 `sources_missing` 拿到原因，chip 显示黄色感叹号。
   - **Token 独立文件**：`backend/.gitee_token`（`paths.gitee_token_path()`，权限 600）。不能与 `.runtime_token` 共用——Gitee 令牌没有 `ghp_` 类前缀，共用会让 GitHub 的格式校验直接拒绝。**两个文件都必须在 .gitignore 里**（曾漏掉 `.gitee_token`，有泄漏风险）。Token 存/清后要调 `collector.rebuild_platform_clients()` 重建字典，否则热更新不生效。
@@ -238,12 +239,12 @@ cli/framework/awesome 这类通用词，全库 28% 都能命中它。所以只�
 - **语言切换链接三种形态都要覆盖（2026-10-28 三次踩坑）**：① Markdown `[文字](path)`；② **徽章嵌套** `[![xx](badge)](path)`（旧正则 `[^\]]*` 遇嵌套 `](` 截断，须用 `\[((?:[^\[\]]|\[[^\]]*\])*)\]`）；③ **HTML `<a href>`**（transformers 等）。三种都必须在 `resolveReadme` 转成 `data-lang` 内链，否则点击跳相对路由 `/project/i18n/...` 变空白页。标签文本要清洗（徽章/HTML 标签剥成纯文字）。
 - **语言码表要含区域双码**：`README.pt-BR.md`→`ptbr`、`ja-JP`→`jajp`、`en-US`→`enus` 及非标准码（`hd` 印地语）必须进 `OTHER_LANG_CODES`，否则识别不了 → 点击跳原页面。
 - **详情页默认中文**：有 `readme_zh` 的项目进入详情默认选「中文」tab（`readmeLangs` watch 中 `!userPickedLang && readmeLang==='default' && 有zh` 才切）；用户手动切换后 `userPickedLang=true` 尊重选择，重进页面恢复默认中文。
-- 现状量级（2026-10 全库）：1425 个有 README 的项目里 71 个声明了中/英之外的语言，366 个语言版本入库、JSON 共约 5.5 MB。
+- 现状量级（2026-12 全库）：1876 个有 README 的项目里 87 个声明了中/英之外的语言、375 个语言版本入库；另有 188 个项目有 `readme_zh`（与「中文友好」589 是两套口径，见「平台筛选」节）。
 
 ## 配置与密钥
 
 - 所有配置集中在 `backend/config.yaml`，改后需重启；启动时强校验，报错会定位具体配置键。
-- **定时采集配置键已删除（2026-10-24）**：`interval_hours`/`full_sweep_hour`/`update_interval_hours`/`catchup_threshold_rounds` 不再存在；升级用户的旧 config.yaml 里残留这些键会被静默忽略，不要因为"键还在旧文件里"就恢复定时逻辑。现存 schedule 键仅 `discovery_created_hours`/`timezone`/`misfire_grace_seconds`。
+- **定时采集配置键已删除（2026-10-24）**：`interval_hours`/`full_sweep_hour`/`update_interval_hours`/`catchup_threshold_rounds` 不再存在；升级用户的旧 config.yaml 里残留这些键会被静默忽略，不要因为"键还在旧文件里"就恢复定时逻辑。现存 schedule 键：`discovery_created_hours`/`timezone`/`misfire_grace_seconds`/`auto_update_hours`/`auto_update_batch`。
 - `GITHUB_TOKEN` 只允许两个来源：`backend/.env`（已 gitignore）或前端设置页保存的 runtime token（`backend/.runtime_token`，热生效）。**绝不写入 config.yaml、绝不入库、绝不提交**。
 - 无 Token 时为匿名限流（搜索 10 次/分钟、core 60 次/小时），手动全量一轮 15-30 分钟属正常，限流器自动排队，不要为此"修复"。
 
@@ -256,7 +257,7 @@ cli/framework/awesome 这类通用词，全库 28% 都能命中它。所以只�
 - **「按资产推断平台」和「按 README 兜底」不能混用于批量回填**：README 兜底会把 JS 库（shaka-player/blockly）因正文提到 "Linux" 判成 Linux，比现状更错。历史 `platforms` 与重算结果有 65 处分歧，其中只有 8 处是 `.app.tar.gz` 修复造成的；**只回填自己改动负责的那部分**，其余留原样。
 - **通知裁剪必须按类型分配额，不能全局按 id 截断**：采集一轮写几百条 `collect` 通知，全局保留最近 500 条会把 `update`（有新版）通知整批挤掉——实测库里 500 条全是 collect、update 为 0，同时有 454 个项目标记了 `has_update=1`。`prune_notifications(keep=400, keep_update=200)` 按 type 各自保留；回归测试在 `test_notifications.py::test_prune_keeps_update_notifications`。
 - 采集有防重入原子锁 + 启动时自动清理遗留 running 轮次；调试采集卡死先看 `logs/kazumi.log`（单行 JSON 结构化日志，5MB×5 轮转）和 `backend/uvicorn.log`。
-- **笔记本休眠会让后台任务延迟**（2026-10-24 起仅剩数据库备份/应用自更新两个定时任务，采集已全手动）：macOS 休眠时 `time.monotonic()` 冻结，APScheduler 的等待线程据此计时，睡眠期间连维护性 DarkWake 也不检查任务。`_run_sleep_watchdog`（挂钟/单调钟差值判休眠）+ 剩余任务 `misfire_grace_time=None`（唤醒后 coalesce 补跑一次）兜底，改动前先读 `backend/tests/test_scheduler.py`。
+- **笔记本休眠会让后台任务延迟**（2026-11 起三个定时任务：数据库备份 / 应用自更新 / 项目 release 自动检查；采集仍全手动）：macOS 休眠时 `time.monotonic()` 冻结，APScheduler 的等待线程据此计时，睡眠期间连维护性 DarkWake 也不检查任务。`_run_sleep_watchdog`（挂钟/单调钟差值判休眠）+ 剩余任务 `misfire_grace_time=None`（唤醒后 coalesce 补跑一次）兜底，改动前先读 `backend/tests/test_scheduler.py`。
 - 历史上的定时采集轮次（discovery/full/full-startup 等 source）仍存在于 rounds 表与采集历史弹窗里，`RoundsModal` 的来源标签是给旧数据渲染的，不要删。
 - `backend/history.db*`、`logs/`、`frontend/dist/`、`node_modules/` 均已 gitignore，不要提交或手改。
 - **详情页直开/刷新必定是深色**：已修（2026-10-18 定位，2026-10-23 在 `main.ts` 挂载前读 `localStorage` 主题落地）。`index.html` 仍硬编码 `data-theme="dark"` 作为首帧兜底，属预期勿改。
@@ -319,10 +320,45 @@ cli/framework/awesome 这类通用词，全库 28% 都能命中它。所以只�
 两者都只出现在 `config.py` 的读入与校验里。旧用户的 config.yaml 里若残留同名键，
 `load_config` 会静默忽略（不报错也不生效）——不要因为「键还在」就以为功能存在。
 
+## 项目 release 自动检查（2026-11 落地）
+
+已入库项目的 release 更新检查**会自动跑**（采集仍全手动，别把两者混了）：
+
+- `schedule.auto_update_hours`（默认 6，`0` = 关闭）控制频率，`auto_update_batch`（默认 30，范围 1-200）控制每轮条数。
+- **每轮只查「最久未检查优先」的 N 条，不是全库**。全库检查 2008 次请求会撞匿名配额（60 次/小时）排队几十分钟；滚动轮询每天 4 轮 × 30 = 120 次，配额完全够，全库轮完约 9-17 天。
+- **与手动检查互斥**：`check_updates` 内部 `_acquire_update` 原子锁，定时轮撞上手动全库检查时直接 `skipped`，不并发打同一批仓库。
+- **启动补跑**：`_update_catchup_needed(rounds, hours)` 判断上次 `started_at` 距今是否已超间隔（无记录/脏数据都算需要补跑），需要则 60 秒后先跑一轮——没有它，频繁重启的用户永远等不到第一次（IntervalTrigger 首次触发在 hours 之后）。
+- 异常不冒泡：`_project_update_job` 内部捕获并 log，不让调度器反复重试。
+
+## 每日精选 UI 与收藏联动（2026-11 落地）
+
+- **卡片三行结构**：`pick-top`（排名 + 新版徽标 + 星数）/ `pick-name`（项目名独占整行）/ `pick-meta`（分类彩标 + `@owner` + 收藏）。原单行 flex 会把名称压到十几字符（tensorflow → "tensor…"），且丢掉后端已返回的 `owner`。
+- **收藏图标统一为书签 SVG（`.fav-btn`）**，不用星星：两处都紧挨 `★ 399.2k` 星数，并排两个星星用户分不清哪个可点。列表卡片用 `.fav-btn`（28px 圆形），精选条用 `.fav-btn.bare`（16px 无边框）。**改图标时两处一起改**。
+- **`get_latest_daily_pick()` / `pick_shuffle()` 必须带 `is_favorite` 与 `has_update`**（子查询取，不改 schema），否则精选条的收藏星标和新版徽标没数据。
+- 日期显示相对时间（`pick_today` / `pick_days_ago`），「换一批」后显示 `pick_shuffled` 而不是沿用旧日期。
+
+## 「不感兴趣」隐藏与中文文档徽标（2026-12 落地）
+
+- `projects.hidden`（v22 迁移）：用户级单项目排除标记，补的是「推荐系统没有用户反馈
+  入口」——此前分类不准时用户唯一手段是「清除分类项目」整批删（不可逆）。
+- **只影响展示面**：列表/搜索/精选/相似推荐/分类计数/来源计数/stats 总数默认排除
+  hidden；`search_projects(show_hidden=True)` 是**仅隐藏视图**（筛选区「隐藏 /
+  显示已隐藏」chip，URL 参数 `hidden=1`），不是「含隐藏的全集」。
+- 不删数据、不动收藏、不影响后台更新检查（取消隐藏后数据仍是新的）。
+- 前端契约：`ProjectCard` emit `hide` 事件 → `ProjectList.onCardHide` 调 API 后
+  **就地 splice**（隐藏/恢复都意味着该卡不再属于当前视图）；别改成整表重拉（会闪）。
+- **中文徽标两套口径分开显示**：`has_zh_readme`（真带中文 README，`_LIST_COLS` 里用
+  表达式 `(readme_zh IS NOT NULL AND readme_zh != '')` 算出）显示实底绿「中文文档」；
+  否则 `zh_friendly` 显示描边「中文友好」。两个徽标不要合并——这正是「中文友好 ≠
+  有中文 README」（589 vs 188）误读的展示层修复。
+- 测试 `tests/test_hide.py`（6 项）：列表/计数/精选/相似排除、仅隐藏视图、恢复、
+  不存在项目 404、has_zh_readme 标记。
+
 ## 延伸阅读
 
 - `README.md` — 功能全貌、API 一览、故障排查表（2026-10-28 已重写为「适用人群优先」视角，同步现状；顶部有 `README_EN.md` 英文版切换链接，改功能/数字时**两份要同步**）
 - `FORK.md` — 双机分叉基线与约定
 - `docs/下拉框排查经验库.md` — 前端下拉框问题排查经验
 - `docs/Windows-1.1.0-安装包实测清单.md` — Windows 包人工实测验收清单（含原地升级路径与错误场景判读；文件名版本号随发布更新，留意实际存在哪个版本）
+- `docs/提交文案-开源清单.md` — awesome-mac / HelloGitHub / 1c7 三个清单的 issue 提交文案（可直接复制）。**故意不含 awesome-selfhosted**：其 CONTRIBUTING 明文禁止 AI 代写条目，且要求首次发布满 4 个月（v1.0 为 2026-10-24，2027-02 后再考虑）
 - `docs/可行性分析报告.md` / `docs/生产级优化方案.md` — 立项分析与优化路线（2026-10-28 移入 docs/；历史文档，标题仍为旧名「starpick」，含定时采集/7 分类等过时内容，仅供参考勿当真实现依据）

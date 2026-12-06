@@ -8,6 +8,7 @@ import DownloadPicker from './DownloadPicker.vue'
 import InstallPromptModal from './InstallPromptModal.vue'
 
 const props = defineProps<{ project: Project }>()
+const emit = defineEmits<{ (e: 'hide', project: Project): void }>()
 const router = useRouter()
 const showPicker = ref(false)
 const showPrompt = ref(false)
@@ -136,6 +137,26 @@ function openInstallPrompt() {
             <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
           </svg>
         </button>
+        <!-- 「不感兴趣」：隐藏该项目（筛选区「显示已隐藏」可恢复）。
+             正常列表显示 eye-off（点了隐藏）；隐藏视图显示 eye（点了恢复）。 -->
+        <button
+          class="fav-btn hide-btn"
+          :class="{ on: project.hidden }"
+          :title="project.hidden ? t('card_unhide_tip') : t('card_hide_tip')"
+          :aria-label="project.hidden ? t('card_unhide_tip') : t('card_hide_tip')"
+          @click.stop="emit('hide', project)"
+        >
+          <svg v-if="project.hidden" class="fav-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <svg v-else class="fav-btn-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+            <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+            <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24" />
+            <line x1="1" y1="1" x2="23" y2="23" />
+          </svg>
+        </button>
       </div>
     </div>
 
@@ -154,7 +175,10 @@ function openInstallPrompt() {
         {{ project.lang === 'zh' ? t('filter_zh') : t('filter_en') }}
       </span>
       <span v-if="project.language" class="tag lang">{{ project.language }}</span>
-      <span v-if="project.zh_friendly" class="tag zh" :title="t('card_zh_friendly_tip')">{{ t('card_zh_friendly') }}</span>
+      <!-- 中文徽标两套口径分开显示：真有中文 README（实底）vs 仅中文友好（描边），
+           避免用户把「中文友好」误读成「点进去有中文文档」 -->
+      <span v-if="project.has_zh_readme" class="tag zh zh-doc" :title="t('card_zh_doc_tip')">{{ t('card_zh_doc') }}</span>
+      <span v-else-if="project.zh_friendly" class="tag zh" :title="t('card_zh_friendly_tip')">{{ t('card_zh_friendly') }}</span>
       <span v-for="p in project.platforms" :key="p" class="tag platform">{{ p }}</span>
       <span class="tag">{{ t('card_update').replace('{date}', formatDate(project.pushed_at)) }}</span>
     </div>

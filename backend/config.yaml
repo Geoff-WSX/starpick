@@ -7,10 +7,13 @@ server:
   static_dir: ../frontend/dist   # 前端构建产物（vite build 输出），不存在时仅提供 API
 
 schedule:
-  # 采集与项目更新检查均为手动触发（采集中心 / 更新历史），无定时任务
+  # 采集（GitHub/Codeberg/Gitee 抓新项目）仍为纯手动触发（采集中心）。
+  # 但**已入库项目的 release 更新检查**会自动跑，见 auto_update_hours。
   discovery_created_hours: 72   # 手动发现轮回看窗口：只搜最近 N 小时内创建的新仓库
   timezone: Asia/Shanghai
   misfire_grace_seconds: 3600   # 维护任务（数据库备份）错过调度后的容忍窗口
+  auto_update_hours: 6          # 项目更新检查频率（小时）；0 = 关闭，退回纯手动
+  auto_update_batch: 30         # 每轮查「最久未检查优先」的 N 个项目（滚动轮询全库）
 
 github:
   token_env: GITHUB_TOKEN   # 从环境变量/.env 读取，绝不写入本文件

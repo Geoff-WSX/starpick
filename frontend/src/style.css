@@ -964,6 +964,13 @@ a:hover {
   border-color: var(--ok);
   background: var(--ok-weak);
 }
+/* 「中文文档」= 仓库真带中文 README（readme_zh 非空）：实底绿，与描边的
+   「中文友好」（仅简介/README 含中文）区分开，两套口径一眼可辨 */
+.tag.zh-doc {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+}
 
 .platform {
   color: var(--ok);
@@ -1030,6 +1037,24 @@ a:hover {
 .fav-btn.bare .fav-btn-svg {
   width: 13px;
   height: 13px;
+}
+/* 「不感兴趣」按钮：复用 .fav-btn 外壳，但默认更淡、悬停不抢收藏的橙色，
+   避免头部三个图标（星数/收藏/隐藏）视觉权重相同 */
+.hide-btn {
+  color: var(--text-dim);
+  opacity: 0.75;
+}
+.hide-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--accent-deep);
+  background: var(--bg-tint);
+  opacity: 1;
+}
+.hide-btn.on {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  opacity: 1;
 }
 
 .stars {

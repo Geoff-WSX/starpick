@@ -9,6 +9,7 @@ import {
   fetchCategories,
   fetchProjects,
   removeFavorite,
+  setProjectHidden,
   SOURCE_LABELS,
   type DailyPick,
   type DailyPickItem,
@@ -33,6 +34,8 @@ const onlyNew = ref(typeof q.new === 'string' ? q.new : '')
 const onlyZh = ref(typeof q.zh === 'string' ? q.zh : '')
 const platform = ref(typeof q.platform === 'string' ? q.platform : '')
 const source = ref(typeof q.source === 'string' ? q.source : '')
+// 「显示已隐藏」：恢复入口。默认列表排除 hidden 项目，打开后才返回它们
+const showHidden = ref(typeof q.hidden === 'string' ? q.hidden : '')
 const sort = ref(typeof q.sort === 'string' ? q.sort : 'stars')
 const page = ref(parseInt(typeof q.page === 'string' ? q.page : '1', 10) || 1)
 const loading = ref(false)
@@ -81,6 +84,7 @@ function applyQuery() {
   if (onlyZh.value) query.zh = onlyZh.value
   if (platform.value) query.platform = platform.value
   if (source.value) query.source = source.value
+  if (showHidden.value) query.hidden = showHidden.value
   if (sort.value !== 'stars') query.sort = sort.value
   if (page.value > 1) query.page = String(page.value)
   router.replace({ query })
@@ -88,7 +92,7 @@ function applyQuery() {
 
 /** 是否有任一筛选生效（空态文案与「清除筛选」按钮用） */
 function hasActiveFilters() {
-  return Boolean(category.value || keyword.value.trim() || lang.value || onlyNew.value || onlyZh.value || platform.value || source.value)
+  return Boolean(category.value || keyword.value.trim() || lang.value || onlyNew.value || onlyZh.value || platform.value || source.value || showHidden.value)
 }
 
 /** 一键清除全部筛选回全部列表 */
@@ -110,6 +114,7 @@ async function loadProjects(append = false) {
       zh: onlyZh.value || undefined,
       platform: platform.value || undefined,
       source: source.value || undefined,
+      show_hidden: showHidden.value || undefined,
       page: page.value,
       page_size: pageSize,
       sort: sort.value,
@@ -134,7 +139,7 @@ async function loadProjects(append = false) {
 function saveSnapshot(pageOverride?: number) {
   try {
     const snapshot: Record<string, string> = {}
-    for (const key of ['category', 'keyword', 'lang', 'new', 'zh', 'platform', 'source', 'sort']) {
+    for (const key of ['category', 'keyword', 'lang', 'new', 'zh', 'platform', 'source', 'hidden', 'sort']) {
       const v = route.query[key]
       if (typeof v === 'string' && v) snapshot[key] = v
     }
@@ -155,6 +160,7 @@ watch(
         onlyZh.value = typeof q2.zh === 'string' ? q2.zh : ''
         platform.value = typeof q2.platform === 'string' ? q2.platform : ''
         source.value = typeof q2.source === 'string' ? q2.source : ''
+        showHidden.value = typeof q2.hidden === 'string' ? q2.hidden : ''
         sort.value = typeof q2.sort === 'string' ? q2.sort : 'stars'
     page.value = parseInt(typeof q2.page === 'string' ? q2.page : '1', 10) || 1
     // 同步会话记忆：任何 URL 变化都记录，详情页返回可恢复（含直接改地址/刷新场景）
@@ -187,7 +193,7 @@ function loadMore() {
 // 处于翻页深处/带筛选时不打扰（重拉会跳页、且筛选集合可能没命中新项目）。
 async function silentReload() {
   if (loading.value || loadingMore.value) return
-  if (page.value !== 1 || category.value || keyword.value.trim() || onlyNew.value || onlyZh.value || platform.value || source.value) return
+  if (page.value !== 1 || category.value || keyword.value.trim() || onlyNew.value || onlyZh.value || platform.value || source.value || showHidden.value) return
   try {
     const data = await fetchProjects({
       lang: lang.value || undefined,
@@ -267,6 +273,24 @@ function selectNew() {
   onlyNew.value = onlyNew.value ? '' : 'new'
   page.value = 1
   applyQuery()
+}
+
+// 「显示已隐藏」开关：恢复被标记「不感兴趣」的项目的唯一入口
+function selectShowHidden() {
+  showHidden.value = showHidden.value ? '' : '1'
+  page.value = 1
+  applyQuery()
+}
+
+// 卡片「不感兴趣」/「取消隐藏」：隐藏或恢复后该卡片都不再属于当前视图
+// （正常列表不含 hidden、隐藏列表不含已恢复），就地移除比重拉整表即时。
+async function onCardHide(p: Project) {
+  try {
+    await setProjectHidden(p.id, !p.hidden)
+  } catch { /* 失败保持原状 */ return }
+  const idx = projects.value.findIndex((x) => x.id === p.id)
+  if (idx >= 0) projects.value.splice(idx, 1)
+  total.value = Math.max(0, total.value - 1)
 }
 
 function selectPlatform(p: string) {
@@ -546,6 +570,13 @@ onUnmounted(() => {
           {{ t('filter_new_only') }}
         </button>
       </div>
+      <!-- 恢复入口：被标记「不感兴趣」的项目只在这里可见/可恢复 -->
+      <div class="filter-group">
+        <span class="filter-label">{{ t('filter_hidden_group') }}</span>
+        <button class="chip" :class="{ active: showHidden === '1' }" @click="selectShowHidden">
+          {{ t('filter_show_hidden') }}
+        </button>
+      </div>
       <div class="filter-group">
         <span class="filter-label">{{ t('filter_platform') }}</span>
         <button
@@ -618,10 +649,11 @@ onUnmounted(() => {
         <button class="link-btn" @click="clearFilters">{{ t('view_all') }}</button>
       </template>
       <template v-else-if="onlyNew === 'new'">{{ t('empty_no_new') }}</template>
+      <template v-else-if="showHidden === '1'">{{ t('empty_no_hidden') }}</template>
       <template v-else>{{ t('empty_no_projects') }}</template>
     </div>
     <div v-else class="grid">
-      <ProjectCard v-for="p in projects" :key="p.id" :project="p" />
+      <ProjectCard v-for="p in projects" :key="p.id" :project="p" @hide="onCardHide" />
     </div>
 
     <!-- 触底自动加载：滚动到列表底部自动追加下一页 -->

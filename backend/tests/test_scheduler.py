@@ -100,3 +100,35 @@ def test_late_job_runs_when_grace_unlimited():
 def test_late_job_dropped_with_bounded_grace():
     """有界容忍窗口会静默丢弃休眠期间错过的轮次——修复前的实际行为，勿回退成因。"""
     assert _late_job_ran(3600) is False
+
+
+def test_update_catchup_needed():
+    """启动补跑判断：上次项目更新检查距今是否超过间隔（2026-11 新增）。
+
+    没有补跑，频繁重启的用户永远等不到第一次自动检查——
+    IntervalTrigger 的首次触发在 hours 小时之后。
+    """
+    from datetime import datetime, timezone
+    from app.main import _update_catchup_needed
+
+    now = datetime(2026, 11, 8, 12, 0, 0, tzinfo=timezone.utc)
+
+    # 从没跑过 → 需要补跑
+    assert _update_catchup_needed([], 6, now=now) is True
+
+    # 3 小时前跑过（< 6h）→ 不补跑
+    assert _update_catchup_needed(
+        [{"started_at": "2026-11-08 09:00:00"}], 6, now=now) is False
+
+    # 7 小时前跑过（> 6h）→ 补跑
+    assert _update_catchup_needed(
+        [{"started_at": "2026-11-08 05:00:00"}], 6, now=now) is True
+
+    # 恰好 6 小时（边界，>= 判定）→ 补跑
+    assert _update_catchup_needed(
+        [{"started_at": "2026-11-08 06:00:00"}], 6, now=now) is True
+
+    # 脏数据（时间格式错）→ 宁可多跑一轮
+    assert _update_catchup_needed(
+        [{"started_at": "not-a-date"}], 6, now=now) is True
+    assert _update_catchup_needed([{}], 6, now=now) is True

@@ -138,6 +138,10 @@ class Config:
     discovery_created_hours: int = 72   # 发现轮回看窗口：只搜最近 N 小时内创建的新仓库
     timezone: str = "Asia/Shanghai"
     misfire_grace_seconds: int = 3600
+    # 项目自动更新检查：每隔 N 小时自动跑一轮（0 = 关闭，仅手动触发）。
+    # 每轮只查「最久未检查优先」的 batch 条，滚动轮询全库，避免一次打满 API 配额。
+    auto_update_hours: int = 6
+    auto_update_batch: int = 30
 
     token: str = ""
     runtime_token: str = ""   # 前端设置页保存的 Token（热生效，优先于环境变量）
@@ -248,10 +252,13 @@ def load_config(path: Path | str | None = None) -> Config:
         if bundled.exists():
             cfg.static_dir = bundled
 
-    # schedule（采集/项目更新已改为纯手动触发，仅保留发现轮窗口/时区/维护任务容忍窗口）
+    # schedule（其余时段键保留：发现轮窗口/时区/维护任务容忍窗口）
     cfg.discovery_created_hours = int(_get("schedule", "discovery_created_hours", cfg.discovery_created_hours))
     cfg.timezone = str(_get("schedule", "timezone", cfg.timezone))
     cfg.misfire_grace_seconds = int(_get("schedule", "misfire_grace_seconds", cfg.misfire_grace_seconds))
+    # 项目自动更新检查（0 = 关闭，退回纯手动）
+    cfg.auto_update_hours = int(_get("schedule", "auto_update_hours", cfg.auto_update_hours))
+    cfg.auto_update_batch = int(_get("schedule", "auto_update_batch", cfg.auto_update_batch))
 
     # github
     gh = raw.get("github", {}) if isinstance(raw.get("github", {}), dict) else {}
@@ -329,6 +336,10 @@ def validate(cfg: Config) -> None:
         errors.append(f"server.port: {cfg.port} 超出合法端口范围 (1-65535)")
     if cfg.discovery_created_hours < 1 or cfg.discovery_created_hours > 720:
         errors.append("schedule.discovery_created_hours: 必须在 1-720 之间")
+    if cfg.auto_update_hours < 0 or cfg.auto_update_hours > 168:
+        errors.append("schedule.auto_update_hours: 必须在 0-168 之间（0=关闭自动检查）")
+    if cfg.auto_update_batch < 1 or cfg.auto_update_batch > 200:
+        errors.append("schedule.auto_update_batch: 必须在 1-200 之间")
     if cfg.min_stars < 0:
         errors.append("filter.min_stars: 必须 >= 0")
     if cfg.max_inactive_days < 1:

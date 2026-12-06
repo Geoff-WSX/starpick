@@ -185,10 +185,59 @@ def _check_app_update() -> None:
         state.app_update_checking = False
 
 
+def _update_catchup_needed(rounds: list[dict], hours: int,
+                           now: datetime | None = None) -> bool:
+    """启动补跑判断：上次项目更新检查距今是否已超过间隔。
+
+    抽成独立函数是为了可测试——嵌在 lifespan 里没法单测。
+    - 从没跑过（rounds 为空）→ True
+    - 上次 started_at 距今 >= hours → True
+    - started_at 解析失败 → True（宁可多跑一轮，也不要因为脏数据永远不跑）
+    """
+    if not rounds:
+        return True
+    now = now or datetime.now(timezone.utc)
+    try:
+        started = datetime.strptime(
+            rounds[0]["started_at"][:19], "%Y-%m-%d %H:%M:%S"
+        ).replace(tzinfo=timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return True
+    elapsed_h = (now - started).total_seconds() / 3600
+    return elapsed_h >= hours
+
+
 def _app_update_job() -> None:
     """定时自动检查应用更新（每 6 小时，与采集任务共用单 worker 串行——纯一次 HTTP
     请求，不会拖延采集）。"""
     _check_app_update()
+
+
+def _project_update_job() -> None:
+    """定时自动检查**已入库项目**的 release 更新（默认每 6 小时一轮）。
+
+    每轮只查 `auto_update_batch` 条「最久未检查优先」的项目（滚动轮询全库），
+    不像手动全库检查那样一次打满 2008 次请求：
+    - 配额友好：默认 30 条/轮 × 4 轮/天 = 120 次/天，匿名 60 次/小时也够
+    - 断点友好：`list_projects_for_update` 按 `last_check_at ASC` 排序，
+      每轮自然推进到下一批，全库轮转周期约 2008/30/4 ≈ 17 天
+    - 与手动检查互斥：`check_updates` 内部有 `_acquire_update` 原子锁，
+      定时轮撞上手动轮时直接 skipped，不会并发打同一个仓库
+    """
+    if state.collector is None or state.cfg is None:
+        return
+    if state.collector.is_update_running():
+        log.info("自动项目更新检查：已有检查运行中，本轮跳过")
+        return
+    batch = max(1, int(state.cfg.auto_update_batch))
+    log.info("自动项目更新检查开始（batch=%d）", batch)
+    try:
+        summary = state.collector.check_updates(limit=batch)
+        log.info("自动项目更新检查结束: %s", summary.get("status", "unknown"))
+    except Exception:
+        # 定时任务异常不能冒泡到调度器（APScheduler 会把 job 标记为 error 并继续，
+        # 但日志里要留下可排查的痕迹）
+        log.exception("自动项目更新检查失败")
 
 
 def _now_iso() -> str:
@@ -310,8 +359,8 @@ async def lifespan(app: FastAPI):
     state.collector = Collector(cfg, state.db)
     _mount_static()
 
-    # 采集与项目更新检查只由用户手动触发（采集中心 / 更新历史弹窗），不再注册定时任务；
-    # 调度器仅维护两个后台任务：应用自更新检查 + 数据库每日备份（均与项目采集无关）
+    # 采集只由用户手动触发；调度器维护三个后台任务：
+    # 应用自更新检查 / 项目 release 自动检查 / 数据库每日备份
     scheduler = BackgroundScheduler(
         timezone=cfg.timezone,
         executors={"default": {"type": "threadpool", "max_workers": 1}},
@@ -325,6 +374,30 @@ async def lifespan(app: FastAPI):
         coalesce=True,
         max_instances=1,
     )
+    # 项目 release 自动检查：每 auto_update_hours 小时查一批（0 = 关闭）。
+    if cfg.auto_update_hours > 0:
+        # 启动补跑：上次检查距今已超过间隔（或从没跑过）就先跑一轮，
+        # 否则按正常间隔等下一轮。没有这个补跑，频繁重启的用户永远等不到第一次。
+        next_run = None
+        try:
+            if _update_catchup_needed(
+                state.db.list_update_rounds(1) if state.db else [],
+                cfg.auto_update_hours,
+            ):
+                next_run = datetime.now(timezone.utc) + timedelta(seconds=60)
+                log.info("项目更新检查已超过 %d 小时未跑，启动 60 秒后补跑一轮",
+                         cfg.auto_update_hours)
+        except Exception:
+            log.exception("计算项目更新检查补跑时间失败，按正常间隔等待")
+        scheduler.add_job(
+            _project_update_job,
+            IntervalTrigger(hours=cfg.auto_update_hours),
+            id="project-update-check",
+            misfire_grace_time=None,
+            coalesce=True,
+            max_instances=1,
+            next_run_time=next_run,
+        )
     scheduler.start()
     state.scheduler = scheduler
 
@@ -352,7 +425,16 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         log.error("注册定时备份任务失败: %s", exc)
     _backup_db()
-    log.info("服务启动完成（采集与项目更新检查均为手动触发；数据库每日 3:05 自动备份、应用更新每 6h 自动检查）")
+    log.info(
+        "服务启动完成（采集为手动触发；数据库每日 3:05 备份、应用更新每 6h、"
+        "项目更新每 %d 小时（每轮 %d 个）自动检查）" % (
+            cfg.auto_update_hours if cfg.auto_update_hours > 0 else 0,
+            cfg.auto_update_batch,
+        )
+        if cfg.auto_update_hours > 0 else
+        "服务启动完成（采集为手动触发；数据库每日 3:05 备份、应用更新每 6h 自动检查；"
+        "项目更新自动检查已关闭）"
+    )
 
     # 休眠看门狗：系统休眠唤醒后主动唤醒调度器（备份/自更新任务错过的时间窗口恢复用）
     watchdog_stop = threading.Event()
@@ -421,6 +503,10 @@ class ProjectOut(BaseModel):
     is_new: bool = False
     is_favorite: bool = False
     favorite_group: str = ""
+    # 「不感兴趣」标记：默认列表不含 hidden 项目，仅「显示已隐藏」视图返回它们
+    hidden: bool = False
+    # 真有中文 README（readme_zh 非空）：与 zh_friendly 是两套口径，卡片徽标据此区分
+    has_zh_readme: bool = False
 
 
 class ProjectDetailOut(ProjectOut):
@@ -528,6 +614,8 @@ def list_projects(
     platform: str = Query(default="", max_length=20),
     # 来源平台筛选（github / codeberg / gitee）；空 = 全部来源
     source: str = Query(default="", pattern="^(|github|codeberg|gitee|gitlab)$"),
+    # 「显示已隐藏」：默认列表排除 hidden 项目，打开恢复入口时才传 1
+    show_hidden: str = Query(default="", pattern="^(|1)$"),
 ) -> dict[str, Any]:
     # 新增角标/筛选共用口径：最近 NEW_WINDOW_HOURS 小时内首次入库的项目（不随空轮重置）。
     # 角标必须在普通列表也生效（new_since 非空即标记 is_new），否则 NEW 只在筛选后才可见；
@@ -539,6 +627,7 @@ def list_projects(
     rows, total = state.db.search_projects(
         category, keyword.strip(), lang, page, page_size, sort, filter_since,
         zh_friendly_only=(zh == "1"), platform=platform, source=source,
+        show_hidden=(show_hidden == "1"),
     )
     items = [_project_out(r, new_since=badge_since) for r in rows]
     return {
@@ -939,7 +1028,8 @@ def cleanup_categories(payload: CategoryCleanupRequest) -> CategoryCleanupOut:
 
 @app.get("/api/stats", response_model=dict[str, Any])
 def stats() -> dict[str, Any]:
-    total = state.db.count_projects()
+    # 可见项目数（隐藏项目不计入首页「共 N 个项目」与自动刷新信号）
+    total = state.db.count_projects(include_hidden=False)
     rounds = state.db.list_rounds(30)
     by_category: dict[str, int] = {}
     for r in rounds:
@@ -1004,6 +1094,9 @@ def _project_out(row, new_since: str = "") -> ProjectOut:
         is_new=bool(new_since and (row["first_seen_at"] or "") >= new_since),
         is_favorite=fav is not None,
         favorite_group=fav["group_name"] if fav is not None else "",
+        # 精选/收藏等查询不走 _LIST_COLS，缺列时兜底（hidden=0 / 无中文 README）
+        hidden=bool(row["hidden"]) if "hidden" in row.keys() else False,
+        has_zh_readme=bool(row["has_zh_readme"]) if "has_zh_readme" in row.keys() else False,
     )
 
 
@@ -1093,7 +1186,7 @@ def updates_summary() -> dict[str, Any]:
         last["started_at"] = _iso_utc(last.get("started_at") or "") or ""
         last["finished_at"] = _iso_utc(last.get("finished_at") or "") or ""
     return {
-        "total_projects": state.db.count_projects(),
+        "total_projects": state.db.count_projects(include_hidden=False),
         "projects_with_update": state.db.count_has_update(),
         "last_check": last,
     }
@@ -1198,6 +1291,25 @@ def project_health(project_id: int, limit: int = Query(60, ge=2, le=365)) -> dic
     for item in items:
         item["checked_at"] = _iso_utc(item.get("checked_at") or "") or ""
     return {"items": items}
+
+
+# ---------------- 「不感兴趣」隐藏 ----------------
+class HiddenIn(BaseModel):
+    hidden: bool
+
+
+@app.post("/api/projects/{project_id}/hidden", response_model=dict[str, Any])
+def set_project_hidden(project_id: int, payload: HiddenIn) -> dict[str, Any]:
+    """标记/取消标记「不感兴趣」。
+
+    隐藏只影响展示面（列表/搜索/精选/相似推荐/各类计数），不删数据、不动收藏、
+    不影响后台更新检查——恢复入口在筛选区「显示已隐藏」。
+    """
+    if state.db is None:
+        raise HTTPException(status_code=503, detail="服务未就绪")
+    if not state.db.set_hidden(project_id, payload.hidden):
+        raise HTTPException(status_code=404, detail="项目不存在")
+    return {"status": "ok", "id": project_id, "hidden": payload.hidden}
 
 
 # ---------------- 通知中心 ----------------
