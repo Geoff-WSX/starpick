@@ -176,7 +176,7 @@ Token 只放 `backend/.env`（已 gitignore）或设置页保存，绝不写配�
                             └───────────────────┘
 ```
 
-三层单向依赖：采集只写库 → API 只读库 → 前端只调 API。语言标记（zh/en）入库时按简介判定；214 项单元/契约测试。
+三层单向依赖：采集只写库 → API 只读库 → 前端只调 API。语言标记（zh/en）入库时按简介判定；220 项单元/契约测试。
 
 ## 目录结构
 
@@ -195,7 +195,7 @@ QuanWangSouSuo/
 │   │   ├── collector.py    # 采集流水线（防重入/去重/并发/进度）
 │   │   ├── desktop.py      # 桌面壳（pywebview + 程序化 uvicorn）
 │   │   └── paths.py        # 数据/资源路径层（冻结/开发双模式）
-│   └── tests/              # 214 项单元/契约测试
+│   └── tests/              # 220 项单元/契约测试
 ├── frontend/
 │   ├── src/                # Vue3 + TS 源码（列表 + 详情）
 │   └── dist/               # 构建产物（由后端托管）
@@ -206,7 +206,7 @@ QuanWangSouSuo/
 ## 开发命令
 
 ```bash
-# 后端测试（214 项）
+# 后端测试（220 项）
 cd backend && python -m pytest tests -q
 
 # 前端构建（改完前端必须 build，后端托管的是 dist/）

@@ -1115,11 +1115,17 @@ class Database:
             clauses.append("source=?")
             params.append(source)
         if keyword:
-            like = f"%{self._escape_like(keyword)}%"
-            clauses.append(
-                "(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' OR topics LIKE ? ESCAPE '\\')"
-            )
-            params.extend([like, like, like])
+            # 分词 AND：按空白拆成多段，每段独立 LIKE 再取交集。整串 LIKE 会让
+            # 「视频 下载」这种带空格的查询几乎恒空（实测 1 命中 vs 分词 13 命中）——
+            # 用户输入习惯是空格分隔关键词，不是输入连续短语。
+            # 上限 5 段：防止超长输入把 WHERE 子句撑爆（每段 3 个 LIKE 参数）。
+            for tok in keyword.split()[:5]:
+                like = f"%{self._escape_like(tok)}%"
+                clauses.append(
+                    "(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\' "
+                    "OR topics LIKE ? ESCAPE '\\')"
+                )
+                params.extend([like, like, like])
         if new_since:
             clauses.append("first_seen_at >= ?")
             params.append(new_since)

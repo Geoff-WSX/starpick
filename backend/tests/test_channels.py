@@ -135,7 +135,8 @@ def test_probe_channels_gating(monkeypatch):
         lambda *a, **k: calls.append("flathub") or None)
 
     # Python + 无 Linux：两个渠道都不该被调用
-    assert channels.probe_channels("org/repo", "Repo", "Python", ["Windows"]) == {}
+    got, failed = channels.probe_channels("org/repo", "Repo", "Python", ["Windows"])
+    assert got == {} and failed == []
     assert calls == []
 
     # TypeScript + Linux：两个渠道都探
@@ -167,12 +168,12 @@ def test_backfill_install_channels_writes_and_retries(tmp_path, monkeypatch):
     none_id = _seed(db, "org/no-channel")
     fail_id = _seed(db, "org/net-fail")
 
-    def fake_probe(full_name, name, language, platforms):
+    def fake_probe(full_name, name, language, platforms, breaker=None):
         if full_name == "org/with-npm":
-            return {"npm": {"package": "with-npm", "monthly": 42}}
+            return {"npm": {"package": "with-npm", "monthly": 42}}, []
         if full_name == "org/net-fail":
             raise RuntimeError("boom")
-        return {}
+        return {}, []
 
     monkeypatch.setattr("app.collector.probe_channels", fake_probe)
     col = Collector(Config(), db, client=None)
@@ -216,3 +217,29 @@ def test_extract_hellogithub_entries():
 def test_extract_hellogithub_entries_empty():
     assert channels.extract_hellogithub_entries("") == []
     assert channels.extract_hellogithub_entries(None) == []
+
+
+def test_probe_channels_breaker_skips_after_threshold(monkeypatch):
+    """熔断：渠道连续失败 N 次后本轮跳过（不再发请求、不计失败）。
+
+    背景：flathub 挂掉时 800 个 Linux 项目 × 10s 超时 ÷ 并发 4 ≈ 启动卡 30 分钟
+    （2026-12 实测日志连续 ConnectTimeout）。熔断后整批秒级跳过。
+    """
+    calls = []
+
+    def failing(full_name, repo_name, session=None):
+        calls.append(full_name)
+        raise RuntimeError("net down")
+
+    monkeypatch.setattr(channels, "npm_channel_for", failing)
+    breaker: dict = {}
+    for _ in range(channels._BREAKER_THRESHOLD + 3):
+        got, failed = channels.probe_channels(
+            "org/repo", "Repo", "TypeScript", [], breaker=breaker)
+    # 前 THRESHOLD 次真发请求；熔断打开后不再发
+    assert len(calls) == channels._BREAKER_THRESHOLD
+    # 熔断后：不计失败（failed 空），调用方不会误以为「本轮失败待重试」
+    got, failed = channels.probe_channels(
+        "org/repo", "Repo", "TypeScript", [], breaker=breaker)
+    assert (got, failed) == ({}, [])
+    assert len(calls) == channels._BREAKER_THRESHOLD

@@ -925,3 +925,28 @@ def test_discovery_hellogithub_channel(tmp_path, monkeypatch):
     assert row["stars"] == 3          # 证明绕过了 min_stars=500
     assert row["found_via"] == "hellogithub"
     assert db.project_exists("hg-org/archived-one") is None
+
+
+def test_failed_round_does_not_refresh_picks(tmp_path, monkeypatch):
+    """失败轮不刷每日精选（2026-12）：round #73 实测失败轮也换了榜。
+
+    拿一轮没采到任何东西的结果去换榜，等于把「今天没干活」伪装成「换过榜」。
+    """
+    from app.github_api import GitHubError
+
+    db = Database(tmp_path / "test.db")
+
+    class FailingClient(FakeClient):
+        def search_repositories(self, query, per_page=20, max_items=200):
+            raise GitHubError("连接失败: api.github.com", kind="server", retryable=True)
+
+    collector = Collector(_single_cfg(), db, FailingClient([]))
+    monkeypatch.setattr(collector, "_hn_github_repos", lambda: [])
+    monkeypatch.setattr(collector, "_fetch_hellogithub_issue", lambda: "")
+    summary = collector.collect_once()
+
+    assert summary["status"] == "failed"
+    # 网络全失败现在应带真实错误原文，而不是「未搜索到任何候选」
+    assert "连接失败" in summary.get("error", "")
+    assert db._conn.execute("SELECT COUNT(*) FROM daily_picks").fetchone()[0] == 0
+    db.close()

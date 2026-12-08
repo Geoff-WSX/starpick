@@ -206,3 +206,34 @@ def test_daily_picks_vary_across_days(fclient):
     assert ids1.isdisjoint(ids2), (
         f"第二天与第一天重复：{sorted(ids1 & ids2)} —— 候选池未排除已精选项目"
     )
+
+
+def test_daily_pick_job_saves_today(fclient):
+    """每日精选独立定时任务：本地纯计算落当日榜单（2026-12 解耦采集轮）。
+
+    注意：不要 monkeypatch main.state.db——monkeypatch 的 undo 晚于 fclient 的
+    teardown（fixture 先 close db 并置 None，monkeypatch 再把闭掉的 db 塞回
+    state.db），会污染同会话后续测试（实测炸过 test_collector 的多语言用例）。
+    fclient 的 lifespan 已经把 state.db/state.cfg 注好，直接用。
+    """
+    from datetime import datetime, timezone
+
+    from app import main
+
+    _, db = fclient
+    cats = ["影视", "开发", "AI工具", "音乐", "阅读"]
+    for i in range(40):
+        _seed(db, full_name=f"org/pickjob-{i:02d}", stars=10000 - i * 200,
+              cat=cats[i % len(cats)])
+
+    main._daily_pick_job()
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    # _local_today 按配置时区取日期；测试环境时区可能与 UTC 不同，两者都接受
+    from app.collector import _local_today
+    local = _local_today(main.state.cfg.timezone)
+    n = db._conn.execute(
+        "SELECT COUNT(*) n FROM daily_picks WHERE pick_date IN (?, ?)",
+        (today, local),
+    ).fetchone()["n"]
+    assert n == 5, f"当日榜单应落 5 条，实际 {n}"

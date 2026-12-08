@@ -26,7 +26,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from . import paths
-from .collector import Collector
+from .collector import Collector, _local_today
 from .config import (
     Config,
     ConfigError,
@@ -240,6 +240,25 @@ def _project_update_job() -> None:
         log.exception("自动项目更新检查失败")
 
 
+def _daily_pick_job() -> None:
+    """每日精选独立定时（每天 8:00，本地纯计算、零网络请求）。
+
+    原来精选只在采集轮里刷新——用户一周不跑轮次，精选就 stale 一周
+    （实测 33 天没换过），与「每日精选」的名字不符。独立调度解耦采集；
+    「失败轮不刷精选」的保证在 `collect_once` 里。
+    """
+    if state.db is None or state.cfg is None:
+        return
+    try:
+        from app.picker import pick_daily
+        picks = pick_daily(state.db)
+        if picks:
+            state.db.save_daily_pick(_local_today(state.cfg.timezone), picks)
+            log.info("每日精选定时刷新：%d 个", len(picks))
+    except Exception:
+        log.exception("每日精选定时任务失败")
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -398,6 +417,16 @@ async def lifespan(app: FastAPI):
             max_instances=1,
             next_run_time=next_run,
         )
+    # 每日精选：每天 8:00 本地纯计算刷新（零网络请求），与采集轮解耦——
+    # 用户不跑采集轮时精选也能每天换（原来精选跟着采集轮走，实测 stale 33 天）
+    scheduler.add_job(
+        _daily_pick_job,
+        CronTrigger(hour=8, minute=0, timezone=cfg.timezone),
+        id="daily-pick",
+        misfire_grace_time=None,
+        coalesce=True,
+        max_instances=1,
+    )
     scheduler.start()
     state.scheduler = scheduler
 
@@ -427,13 +456,13 @@ async def lifespan(app: FastAPI):
     _backup_db()
     log.info(
         "服务启动完成（采集为手动触发；数据库每日 3:05 备份、应用更新每 6h、"
-        "项目更新每 %d 小时（每轮 %d 个）自动检查）" % (
+        "项目更新每 %d 小时（每轮 %d 个）、每日精选 8:00 自动刷新）" % (
             cfg.auto_update_hours if cfg.auto_update_hours > 0 else 0,
             cfg.auto_update_batch,
         )
         if cfg.auto_update_hours > 0 else
-        "服务启动完成（采集为手动触发；数据库每日 3:05 备份、应用更新每 6h 自动检查；"
-        "项目更新自动检查已关闭）"
+        "服务启动完成（采集为手动触发；数据库每日 3:05 备份、应用更新每 6h、"
+        "每日精选 8:00 自动刷新；项目更新自动检查已关闭）"
     )
 
     # 休眠看门狗：系统休眠唤醒后主动唤醒调度器（备份/自更新任务错过的时间窗口恢复用）

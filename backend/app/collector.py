@@ -463,8 +463,12 @@ class Collector:
                                     per_category_top, categories, custom_category,
                                     sources=sources)
             stats = summary.get("stats", {})
-            # 每日精选：全量轮必刷；发现轮仅在真的有新入库时刷（避免一天内反复换榜）
-            if stats.get("mode") != "discovery" or stats.get("inserted", 0) > 0:
+            # 每日精选：全量轮必刷；发现轮仅在真的有新入库时刷（避免一天内反复换榜）。
+            # **失败轮不刷**：round #73 实测失败轮也刷新了精选——拿一轮没采到任何
+            # 东西的结果去换榜，等于把「今天没干活」伪装成「今天换过榜」。
+            if summary.get("status") == "success" and (
+                stats.get("mode") != "discovery" or stats.get("inserted", 0) > 0
+            ):
                 try:
                     from app.picker import pick_daily
                     picks = pick_daily(self.db)
@@ -697,6 +701,8 @@ class Collector:
             if not queries:
                 return [], 0
             items: list[dict] = []
+            failures = 0
+            last_exc: GitHubError | None = None
             for query in queries:
                 try:
                     items.extend(
@@ -704,7 +710,15 @@ class Collector:
                                                         max_items=per_cat)
                     )
                 except GitHubError as exc:
+                    failures += 1
+                    last_exc = exc
                     log.error("分类 %s 搜索失败: %s", category, exc)
+            if failures and last_exc is not None and failures == len(queries):
+                # 本分类**全部**查询失败（网络/限流/认证）：必须往外抛。否则整轮
+                # 以「未搜索到任何候选」收尾，用户分不清「网络挂了」和「真没新
+                # 项目」——round #73 实测 1 秒零候选就是这条路径（连接全秒失败）。
+                # 部分查询成功则维持原行为（带部分结果继续）。
+                raise last_exc
             raw_items = items
         else:
             # 其它平台：关键词原样交给客户端（Codeberg 忽略关键词走榜单，Gitee 按词搜）
@@ -1380,9 +1394,10 @@ class Collector:
             return
         log.info("安装渠道回填启动：%d 个待探项目", len(rows))
         done = matched = 0
+        breaker: dict[str, int] = {}   # 渠道连续失败计数（熔断用，本轮有效）
         pool = ThreadPoolExecutor(max_workers=self._CHANNEL_WORKERS)
         try:
-            futs = [pool.submit(self._probe_one_channels, r) for r in rows]
+            futs = [pool.submit(self._probe_one_channels, r, breaker) for r in rows]
             for fut in as_completed(futs):
                 done += 1
                 try:
@@ -1394,11 +1409,11 @@ class Collector:
             pool.shutdown(wait=True)
         log.info("安装渠道回填结束：探 %d 个，命中渠道 %d 个", done, matched)
 
-    def _probe_one_channels(self, row: dict) -> bool:
+    def _probe_one_channels(self, row: dict, breaker: dict | None = None) -> bool:
         """单项目渠道探测；返回是否命中至少一个渠道。
 
-        网络失败只记一行 warning 并保持 `install_channels=''`（未探），
-        下次启动重试——不打 traceback（2008 个项目逐个超时会把日志淹了）。
+        网络失败（failed 非空）不落库——保持 `install_channels=''`（未探），
+        下次启动重试；熔断打开的渠道不发请求也不计失败。
         """
         platforms = row.get("platforms") or []
         if isinstance(platforms, str):
@@ -1407,11 +1422,14 @@ class Collector:
             except json.JSONDecodeError:
                 platforms = []
         try:
-            channels = probe_channels(
+            channels, failed = probe_channels(
                 row["full_name"], row["name"], row.get("language") or "", platforms,
+                breaker=breaker,
             )
-        except Exception as exc:
+        except Exception as exc:  # 兜底：probe 内部不应抛，抛了也按失败重试处理
             log.warning("安装渠道探测失败 %s: %s", row["full_name"], exc)
+            return False
+        if failed:
             return False
         self.db.save_install_channels(
             row["id"], json.dumps(channels, ensure_ascii=False),

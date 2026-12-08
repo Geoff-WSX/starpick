@@ -17,12 +17,15 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from urllib.parse import urlparse
 
 import requests
 
 _TIMEOUT = 10
+
+log = logging.getLogger(__name__)
 
 # github.com 下这些一级路径不是仓库（topics/features/orgs/…），提取时排除
 _RESERVED_SEGMENTS = {
@@ -182,21 +185,62 @@ def flathub_channel_for(full_name: str, repo_name: str,
 
 
 def probe_channels(full_name: str, repo_name: str, language: str,
-                   platforms: list[str]) -> dict:
-    """按项目特征探测可用渠道（不做无谓请求）：
+                   platforms: list[str],
+                   breaker: dict | None = None) -> tuple[dict, list[str]]:
+    """按项目特征探测可用渠道（不做无谓请求）。
+
+    返回 `(channels, failed)`：failed 是本轮**网络类失败**的渠道名列表
+    （调用方据此保持未探标记下次重试）。
 
     - npm：仅 JS/TS 语言项目（其它语言的包名匹配率极低）
     - Flathub：仅 platforms 含 Linux 的项目（Flatpak 是 Linux 生态）
-    单个渠道异常不影响另一个；都失败时返回 {}（调用方据此写 '{}' 标记已探）。
+    - `breaker`（可选）：{渠道名: 连续失败次数}。某渠道连续失败达到
+      `_BREAKER_THRESHOLD` 后**本轮跳过**该渠道（不发请求、不计失败）——
+      实测 flathub 挂掉时 800 个 Linux 项目 × 10s 超时 ÷ 并发 4 ≈ 启动卡 30
+      分钟；熔断后几秒跳过整批。
     """
     out: dict = {}
+    failed: list[str] = []
     lang = (language or "").lower()
-    if lang in ("javascript", "typescript"):
-        npm = npm_channel_for(full_name, repo_name)
-        if npm:
-            out["npm"] = npm
-    if "Linux" in (platforms or []):
-        flat = flathub_channel_for(full_name, repo_name)
-        if flat:
-            out["flathub"] = flat
-    return out
+    if lang in ("javascript", "typescript") and not _breaker_open(breaker, "npm"):
+        try:
+            npm = npm_channel_for(full_name, repo_name)
+            if npm:
+                out["npm"] = npm
+            _breaker_ok(breaker, "npm")
+        except Exception:
+            failed.append("npm")
+            _breaker_fail(breaker, "npm")
+    if "Linux" in (platforms or []) and not _breaker_open(breaker, "flathub"):
+        try:
+            flat = flathub_channel_for(full_name, repo_name)
+            if flat:
+                out["flathub"] = flat
+            _breaker_ok(breaker, "flathub")
+        except Exception:
+            failed.append("flathub")
+            _breaker_fail(breaker, "flathub")
+    return out, failed
+
+
+_BREAKER_THRESHOLD = 8
+
+
+def _breaker_open(breaker: dict | None, name: str) -> bool:
+    return bool(breaker) and breaker.get(name, 0) >= _BREAKER_THRESHOLD
+
+
+def _breaker_ok(breaker: dict | None, name: str) -> None:
+    if breaker is not None:
+        breaker[name] = 0
+
+
+def _breaker_fail(breaker: dict | None, name: str) -> None:
+    if breaker is None:
+        return
+    breaker[name] = breaker.get(name, 0) + 1
+    if breaker[name] == _BREAKER_THRESHOLD:
+        log.warning(
+            "渠道 %s 连续失败 %d 次，本轮剩余项目跳过该渠道",
+            name, _BREAKER_THRESHOLD,
+        )

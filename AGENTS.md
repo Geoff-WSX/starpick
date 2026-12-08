@@ -1,6 +1,6 @@
 # AGENTS.md — STARPICK（QuanWangSouSuo）
 
-STARPICK 是一个多平台开源项目发现与下载引导工具：用户在采集中心手动触发搜索 GitHub、Codeberg、Gitee 项目，按分类入库（SQLite），FastAPI 提供 JSON API 并托管 Vue3 前端构建产物。**采集仍为纯手动触发；调度器跑三个后台任务：数据库备份、应用自更新检查（6h）、已入库项目的 release 自动检查（2026-11 新增，默认 6h 一轮、每轮 30 个）。**
+STARPICK 是一个多平台开源项目发现与下载引导工具：用户在采集中心手动触发搜索 GitHub、Codeberg、Gitee 项目，按分类入库（SQLite），FastAPI 提供 JSON API 并托管 Vue3 前端构建产物。**采集仍为纯手动触发；调度器跑四个后台任务：数据库备份、应用自更新检查（6h）、项目 release 自动检查（6h 一轮 30 个）、每日精选刷新（8:00，纯本地）；采集仍手动。**
 
 ## 技术栈
 
@@ -14,7 +14,7 @@ STARPICK 是一个多平台开源项目发现与下载引导工具：用户在�
 # 一键启动（自动建 backend/.venv、装依赖、构建前端、开浏览器）
 ./start.sh                      # 服务地址 http://127.0.0.1:8000，停止用 pkill -f 'uvicorn app.main:app'
 
-# 后端测试（214 项，2026-12-08 实测全绿；必须用 venv 里的 python）
+# 后端测试（220 项，2026-12-08 实测全绿；必须用 venv 里的 python）
 cd backend && .venv/bin/python -m pytest tests -q
 cd backend && .venv/bin/python -m pytest tests/test_collector.py -q   # 单文件更快迭代
 
@@ -53,7 +53,7 @@ backend/
 │   ├── desktop.py       # 桌面壳：pywebview 窗口 + 程序化 uvicorn
 │   ├── paths.py         # 数据/资源路径层（冻结/开发双模式）
 │   └── picker.py        # 每日精选
-└── tests/               # pytest 单元/契约测试（214 项）
+└── tests/               # pytest 单元/契约测试（220 项）
 frontend/src/
 ├── views/               # ProjectList（榜单+采集中心入口）、ProjectDetail（详情）
 ├── components/          # AppHeader/BaseSelect/CollectModal/CategoryCleanupModal/DownloadPicker/FavoritesModal/RoundsModal/SettingsModal/UpdatesModal/ProjectCard
@@ -419,6 +419,34 @@ HelloGitHub，品牌名不翻译），tooltip 说明「发现渠道，非托管�
   有中文 README」（589 vs 188）误读的展示层修复。
 - 测试 `tests/test_hide.py`（6 项）：列表/计数/精选/相似排除、仅隐藏视图、恢复、
   不存在项目 404、has_zh_readme 标记。
+
+## 健壮性与 CI（2026-12 落地）
+
+- **采集轮网络失败不再误报「零候选」**：`_search_category` 的 GitHub 分支原来把每个
+  查询的 `GitHubError` 记 log 后继续，全失败就攒出空列表、整轮以「本轮未搜索到任何
+  候选（网络/限流导致）」收尾——round #73 实测 1 秒零候选，真信号只在日志里。
+  现在**某分类全部查询失败即上抛最后一个异常**（走 collect_once 兜底落库原文）；
+  部分查询成功仍带部分结果继续。与 Gitee 鉴权上抛是同一类修复。
+- **渠道回填熔断**（`channels._BREAKER_THRESHOLD=8`）：某渠道连续失败 8 次后本轮
+  跳过（不发请求、不计失败）。背景：flathub 挂掉时 800 个 Linux 项目 × 10s 超时
+  ÷ 并发 4 ≈ 启动卡 30 分钟（实测日志连续 ConnectTimeout）。`probe_channels`
+  返回 `(channels, failed)` 二元组，failed 非空时该行保持未探下次重试。
+- **搜索关键词分词 AND**：`search_projects` 把 keyword 按空白拆段（上限 5 段），
+  每段独立 LIKE 再取交集。整串 LIKE 让「视频 下载」几乎恒空（实测 1 vs 分词 13）。
+  注意分词**不做词形变体**（downloader 不匹配 downloading），与分类匹配的
+  `_english_word_pattern` 语义不同，别混。
+- **每日精选与采集轮解耦**：独立定时任务 `_daily_pick_job`（每天 8:00，纯本地
+  零网络）；且**失败轮不刷精选**（collect_once 里加了 status==success 守卫——
+  round #73 实测失败轮也换了榜）。调度器现四个任务：备份 / 应用自更新 /
+  项目更新检查 / 每日精选。
+- **CI 测试门**：`.github/workflows/tests.yml`（pytest 3.10+3.12 矩阵 +
+  vue-tsc build）。此前只有 build-windows.yml 打包冒烟，回归全靠本地自觉。
+  测试全离线（fake client / monkeypatch），CI 不需要密钥与配额。
+- **测试里别 monkeypatch `main.state.db`**：monkeypatch 的 undo 晚于 fixture
+  teardown（fixture 先 close db 并置 None，undo 再把闭掉的 db 塞回 state.db），
+  会污染后续测试文件（实测炸过 test_collector 多语言用例：
+  `sqlite3.ProgrammingError: Cannot operate on a closed database`）。
+  fclient 的 lifespan 已注入 state，直接用。
 
 ## 延伸阅读
 
