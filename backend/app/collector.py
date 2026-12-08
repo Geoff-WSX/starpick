@@ -21,10 +21,14 @@ from typing import Any
 
 import requests
 
-from .channels import extract_github_repos, probe_channels
+from .channels import (
+    extract_github_repos,
+    extract_hellogithub_entries,
+    probe_channels,
+)
 from .config import Config
 from .db import Database
-from .github_api import GitHubClient, GitHubError
+from .github_api import API_BASE, GitHubClient, GitHubError
 from .platforms import (
     SOURCE_LABELS, PlatformError, build_platform_clients, qualify, split_qualified,
 )
@@ -807,6 +811,45 @@ class Collector:
             hits.extend(batch)
         return extract_github_repos(hits)
 
+    # ---- HelloGitHub 月刊发现渠道（2026-12）----
+    # 中文人工策展榜单，条目自带中文描述——比 GitHub 英文 description 更适配
+    # 中文关键词复检。策展本身就是质量信号（同 HN 的 points），绕过 star 门槛。
+    _HG_REPO = "521xueweihan/HelloGitHub"
+    _HG_MAX_REPOS = 15   # 单轮上限：每期约 40 条，全跑要 40 次 core 配额，太贵
+
+    def _fetch_hellogithub_issue(self) -> str:
+        """拉 HelloGitHub 最新一期月刊 markdown（2 次 core 配额：目录 + 原文）。
+
+        走 api.github.com（可直连）而非 raw.githubusercontent（常被重置）。
+        任何一步失败返回空串——月刊是加分渠道，不能拖垮发现轮。
+        """
+        try:
+            self.client.core_limiter.acquire()
+            resp = self.client._request(
+                "GET", f"{API_BASE}/repos/{self._HG_REPO}/contents/content",
+            )
+            nums = [
+                int(m.group(1))
+                for n in (x.get("name") or "" for x in (resp.json() or []))
+                if (m := re.fullmatch(r"HelloGitHub(\d+)\.md", n))
+            ]
+            if not nums:
+                return ""
+            self.client.core_limiter.acquire()
+            resp = self.client._request(
+                "GET",
+                f"{API_BASE}/repos/{self._HG_REPO}/contents/content/"
+                f"HelloGitHub{max(nums)}.md",
+                headers={"Accept": "application/vnd.github.raw+json"},
+            )
+            return resp.text or ""
+        except Exception as exc:
+            log.warning("HelloGitHub 月刊拉取失败: %s", exc)
+            return ""
+
+    def _hellogithub_entries(self) -> list[dict]:
+        return extract_hellogithub_entries(self._fetch_hellogithub_issue())
+
     def _run_discovery(self, round_id: int, min_stars: int | None = None) -> dict[str, Any]:
         """发现轮：1~2 次搜索请求发现近期创建的高星新仓库，本地按分类关键词归类。
 
@@ -879,6 +922,42 @@ class Collector:
             log.info("发现轮 HN 渠道：直链仓库 %d 个，命中分类 %d 个",
                      len(hn_repos), hn_matched)
 
+        # HelloGitHub 月刊渠道（2026-12）：中文人工策展，描述即中文文案，
+        # 天然适配中文关键词复检；策展即质量信号，绕过 star 门槛（hg_vetted）。
+        hg_entries = self._hellogithub_entries()
+        hg_matched = 0
+        for entry in hg_entries[: self._HG_MAX_REPOS]:
+            repo = entry["repo"]
+            if repo in matched_names:
+                continue
+            try:
+                meta = self.client.get_repository(repo)
+            except GitHubError as exc:
+                log.warning("HelloGitHub 渠道取元数据失败 %s: %s", repo, exc)
+                continue
+            if not meta or meta.get("archived"):
+                continue
+            bare = meta.get("full_name") or repo   # 用 API 返回的真实大小写做主键
+            if bare in matched_names or self.db.project_exists(bare) is not None:
+                continue
+            item = dict(meta)
+            # 分类用「月刊中文描述 + GitHub 描述」拼接：中文策展文案信号更强
+            item["description"] = " ".join(
+                x for x in (entry["desc"], meta.get("description") or "") if x
+            )
+            hits = _match_categories(item, patterns)
+            if not hits:
+                continue
+            for cat in hits:
+                cand = _to_candidate(item, cat)
+                cand["hg_vetted"] = True
+                candidates.append(cand)
+            matched_names.add(bare)
+            hg_matched += 1
+        if hg_entries:
+            log.info("发现轮 HelloGitHub 渠道：本期 %d 条，命中分类 %d 个",
+                     len(hg_entries), hg_matched)
+
         stats: dict[str, Any] = {
             "mode": "discovery",
             "candidates": len(candidates),
@@ -886,6 +965,8 @@ class Collector:
             "matched": len(matched_names),
             "hn_repos": len(hn_repos),
             "hn_matched": hn_matched,
+            "hg_entries": len(hg_entries),
+            "hg_matched": hg_matched,
             "filter_used": {"min_stars": min_stars,
                             "discovery_created_hours": self.cfg.discovery_created_hours},
         }
@@ -1345,9 +1426,9 @@ class Collector:
         out = []
         thresholds: dict[str, int] = {}
         for c in enriched:
-            # HN Show HN 渠道：points 门槛已替代 star 门槛（新库几天龄够不到
-            # min_stars），不再按星数二次过滤
-            if c.get("hn_vetted"):
+            # HN Show HN / HelloGitHub 月刊渠道：社区点赞 / 人工策展已替代 star
+            # 门槛（新库几天龄够不到 min_stars），不再按星数二次过滤
+            if c.get("hn_vetted") or c.get("hg_vetted"):
                 out.append(c)
                 continue
             src = c.get("source") or "github"

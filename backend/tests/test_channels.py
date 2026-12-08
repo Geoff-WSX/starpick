@@ -184,3 +184,35 @@ def test_backfill_install_channels_writes_and_retries(tmp_path, monkeypatch):
     assert got[none_id] == "{}"      # 探过、确无渠道
     assert got[fail_id] == ""        # 失败保持未探，下次启动重试
     db.close()
+
+
+# ---------------- HelloGitHub 月刊解析 ----------------
+
+HG_MD = """
+## 内容
+> **以下为本期内容**｜每月 **28** 号更新
+
+### C 项目
+1、[astroterm](https://hellogithub.com/periodical/statistics/click?target=https://github.com/da-luce/astroterm)：终端里的天文馆。这是一款 C 语言终端星图工具。来自 [@某人](https://hellogithub.com/user/abc) 的分享
+2、[direct-link](https://github.com/org/direct)：直链形态的描述。
+
+### 干扰项
+- [用户页](https://hellogithub.com/user/abc)：不应计入
+3、[自家仓库](https://hellogithub.com/periodical/statistics/click?target=https://github.com/521xueweihan/HelloGitHub)：应被排除
+![图](https://raw.githubusercontent.com/521xueweihan/img5/main/x.png)
+"""
+
+
+def test_extract_hellogithub_entries():
+    """跟踪链接/直链都收；用户页/图片/自家仓库不收；署名噪音剥掉。"""
+    es = channels.extract_hellogithub_entries(HG_MD)
+    assert [e["repo"] for e in es] == ["da-luce/astroterm", "org/direct"]
+    assert es[0]["name"] == "astroterm"
+    assert es[0]["desc"].startswith("终端里的天文馆。")
+    assert "来自" not in es[0]["desc"]          # 署名已剥
+    assert es[1]["desc"] == "直链形态的描述。"
+
+
+def test_extract_hellogithub_entries_empty():
+    assert channels.extract_hellogithub_entries("") == []
+    assert channels.extract_hellogithub_entries(None) == []

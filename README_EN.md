@@ -176,7 +176,7 @@ Logs: `logs/kazumi.log` (5MB × 5 rotation, single-line JSON, timestamped).
                             └───────────────────┘
 ```
 
-Three one-way layers: collection writes the DB → API reads the DB → frontend calls the API only. Language tags (zh/en) are determined at ingest time; 202 unit/contract tests.
+Three one-way layers: collection writes the DB → API reads the DB → frontend calls the API only. Language tags (zh/en) are determined at ingest time; 214 unit/contract tests.
 
 ## Directory layout
 
@@ -195,7 +195,7 @@ QuanWangSouSuo/
 │   │   ├── collector.py    # Collection pipeline (reentrancy/dedup/concurrency/progress)
 │   │   ├── desktop.py      # Desktop shell (pywebview + programmatic uvicorn)
 │   │   └── paths.py        # Data/resource path layer (frozen/dev modes)
-│   └── tests/              # 202 unit/contract tests
+│   └── tests/              # 214 unit/contract tests
 ├── frontend/
 │   ├── src/                # Vue3 + TS source (list + detail)
 │   └── dist/               # Build output (served by backend)
@@ -206,7 +206,7 @@ QuanWangSouSuo/
 ## Development
 
 ```bash
-# Backend tests (202)
+# Backend tests (214)
 cd backend && python -m pytest tests -q
 
 # Frontend build (must rebuild after frontend changes; backend serves dist/)

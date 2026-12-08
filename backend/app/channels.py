@@ -77,6 +77,41 @@ def extract_github_repos(hits: list[dict]) -> list[str]:
     return repos
 
 
+# HelloGitHub 月刊条目行：`1、[名字](跟踪链接或直链)：中文描述……`
+# 跟踪链接形态（实测 128 期）：[x](https://hellogithub.com/periodical/statistics/click?target=https://github.com/o/r)
+_HG_ENTRY_RE = re.compile(
+    r"^\s*\d+、\[(?P<name>[^\]]*)\]\([^)]*?(?P<url>https://github\.com/[^)\s]+)\)"
+    r"\s*[:：]\s*(?P<desc>.*)$"
+)
+
+
+def extract_hellogithub_entries(markdown: str) -> list[dict]:
+    """HelloGitHub 月刊 markdown → [{repo, name, desc}]（去重保序）。
+
+    描述取月刊的**中文策展文案**——比 GitHub 英文 description 更适配中文关键词
+    复检（`_match_categories`）。尾部「来自 [@xx](…) 的分享」是署名噪音，剥掉。
+    非条目链接（用户页 /periodical/user/、图片 raw.githubusercontent、
+    HelloGitHub 自家仓库）天然不匹配条目行格式或被主机校验挡掉。
+    """
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for line in (markdown or "").splitlines():
+        m = _HG_ENTRY_RE.match(line)
+        if not m:
+            continue
+        fn = github_full_name_from_url(m.group("url"))
+        if not fn or fn in seen or fn.split("/")[0] == "521xueweihan":
+            continue  # 排除 HelloGitHub 主编自家仓库（img 资源库等）
+        seen.add(fn)
+        desc = re.sub(r"来自\s*\[.*$", "", m.group("desc") or "").strip()
+        entries.append({
+            "repo": fn,
+            "name": (m.group("name") or "").strip(),
+            "desc": desc[:300],
+        })
+    return entries
+
+
 def _npm_repo_of(hit: dict) -> str | None:
     pkg = hit.get("package") or {}
     return github_full_name_from_url(((pkg.get("links") or {}).get("repository") or ""))

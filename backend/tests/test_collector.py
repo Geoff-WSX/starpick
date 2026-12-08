@@ -884,3 +884,36 @@ def test_full_sweep_recheck_drops_nonmatching(tmp_path):
     assert summary["stats"]["inserted"] == 1
     assert db.project_exists("org/real-movie") is not None
     assert db.project_exists("org/moe-engine") is None  # 词干误伤被复检拦截
+
+
+def test_discovery_hellogithub_channel(tmp_path, monkeypatch):
+    """HelloGitHub 月刊渠道：中文策展描述过复检、绕过 star 门槛、归档跳过。"""
+    db = Database(tmp_path / "test.db")
+    cfg = _single_cfg()          # min_stars=500
+    cfg.categories = {"影视": ["追剧"]}
+    client = FakeClient(
+        items=[],                # GitHub 搜索空：候选全部来自月刊渠道
+        repos={
+            "hg-org/zh-tool": {**_item("hg-org/zh-tool", 3), "description": "eng desc"},
+            "hg-org/archived-one": {**_item("hg-org/archived-one", 9000), "archived": True},
+        },
+    )
+    collector = Collector(cfg, db, client)
+    monkeypatch.setattr(collector, "_hn_github_repos", lambda: [])
+    monkeypatch.setattr(collector, "_fetch_hellogithub_issue", lambda: (
+        "### C 项目\n"
+        "1、[zh-tool](https://hellogithub.com/periodical/statistics/click?target="
+        "https://github.com/hg-org/zh-tool)：一个追剧神器，支持弹幕。\n"
+        "2、[archived](https://hellogithub.com/periodical/statistics/click?target="
+        "https://github.com/hg-org/archived-one)：一个追剧神器，但已归档。\n"
+    ))
+    summary = collector.collect_once(source="discovery", discovery_only=True)
+    collector.wait_backfill()
+
+    assert summary["status"] == "success"
+    assert summary["stats"]["hg_entries"] == 2
+    assert summary["stats"]["hg_matched"] == 1
+    row = db.project_exists("hg-org/zh-tool")
+    assert row is not None and row["category"] == "影视"
+    assert row["stars"] == 3          # 证明绕过了 min_stars=500
+    assert db.project_exists("hg-org/archived-one") is None

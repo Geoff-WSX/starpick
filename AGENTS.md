@@ -14,7 +14,7 @@ STARPICK 是一个多平台开源项目发现与下载引导工具：用户在�
 # 一键启动（自动建 backend/.venv、装依赖、构建前端、开浏览器）
 ./start.sh                      # 服务地址 http://127.0.0.1:8000，停止用 pkill -f 'uvicorn app.main:app'
 
-# 后端测试（202 项，2026-12-07 实测全绿；必须用 venv 里的 python）
+# 后端测试（214 项，2026-12-08 实测全绿；必须用 venv 里的 python）
 cd backend && .venv/bin/python -m pytest tests -q
 cd backend && .venv/bin/python -m pytest tests/test_collector.py -q   # 单文件更快迭代
 
@@ -53,7 +53,7 @@ backend/
 │   ├── desktop.py       # 桌面壳：pywebview 窗口 + 程序化 uvicorn
 │   ├── paths.py         # 数据/资源路径层（冻结/开发双模式）
 │   └── picker.py        # 每日精选
-└── tests/               # pytest 单元/契约测试（202 项）
+└── tests/               # pytest 单元/契约测试（214 项）
 frontend/src/
 ├── views/               # ProjectList（榜单+采集中心入口）、ProjectDetail（详情）
 ├── components/          # AppHeader/BaseSelect/CollectModal/CategoryCleanupModal/DownloadPicker/FavoritesModal/RoundsModal/SettingsModal/UpdatesModal/ProjectCard
@@ -366,6 +366,20 @@ GitHub 配额。常量 `_HN_MIN_POINTS=20 / _HN_LOOKBACK_HOURS=168 / _HN_MAX_PAG
 `hn_vetted` 候选在 `_filter_stars` 里跳过（Show HN 新库几天龄够不到 min_stars，
 社区点赞就是质量信号；有测试锁定 5 星项目能入库）。任一页拉取失败即停，
 已拿到的照用——HN 是加分渠道，不能拖垮发现轮。
+
+**HelloGitHub 月刊进发现轮**（`collector._fetch_hellogithub_issue`，2026-12）：
+中文人工策展榜单，与「中文友好」定位同受众。要点：
+
+- 月刊 markdown 在 `521xueweihan/HelloGitHub` 的 `content/HelloGitHubNN.md`，
+  走 **api.github.com contents + raw Accept 头**（可直连）；raw.githubusercontent
+  常被重置，别用。每期 2 次 core 配额（目录 + 原文）。
+- 条目链接包在**点击跟踪跳转**里：`[名](https://hellogithub.com/periodical/
+  statistics/click?target=https://github.com/o/r)`——解析器直接抓 target 里的
+  github URL；用户页/图片/主编自家仓库（owner=521xueweihan）排除。
+- **分类用月刊的中文策展描述**（拼上 GitHub 描述）：实测前 15 条过中文关键词
+  复检命中 11 条，比英文 description 信号强得多。
+- 策展即质量信号：`hg_vetted` 同 `hn_vetted` 绕过 `_filter_stars`。
+- `_HG_MAX_REPOS=15` 单轮上限：每期约 40 条，全跑要 40 次 get_repository 配额。
 
 **安装渠道 enrichment**（`app/channels.py` + `projects.install_channels` v22 列）：
 给存量项目挂 npm 包 / Flathub 应用，详情页「其它安装方式」点击复制安装命令。
