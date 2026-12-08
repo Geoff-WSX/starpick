@@ -512,6 +512,9 @@ class ProjectOut(BaseModel):
     hidden: bool = False
     # 真有中文 README（readme_zh 非空）：与 zh_friendly 是两套口径，卡片徽标据此区分
     has_zh_readme: bool = False
+    # 发现渠道溯源：search=关键词/榜单采集、hn=Show HN、hellogithub=HelloGitHub 月刊。
+    # 与 source（托管平台）不同：渠道只记「最初从哪听说的」，入库后不再改写
+    found_via: str = "search"
 
 
 class ProjectDetailOut(ProjectOut):
@@ -1104,6 +1107,8 @@ def _project_out(row, new_since: str = "") -> ProjectOut:
         # 精选/收藏等查询不走 _LIST_COLS，缺列时兜底（hidden=0 / 无中文 README）
         hidden=bool(row["hidden"]) if "hidden" in row.keys() else False,
         has_zh_readme=bool(row["has_zh_readme"]) if "has_zh_readme" in row.keys() else False,
+        # 精选/收藏等查询不走 _LIST_COLS，缺列时兜底 search
+        found_via=(row["found_via"] or "search") if "found_via" in row.keys() else "search",
     )
 
 

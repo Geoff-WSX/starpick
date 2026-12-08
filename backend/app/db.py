@@ -217,6 +217,13 @@ _SCHEMAS: list[str] = [
     """
     ALTER TABLE projects ADD COLUMN install_channels TEXT NOT NULL DEFAULT '';
     """,
+    # v23：项目级溯源——「最初从哪个发现渠道听说的」。source 是托管平台
+    # （决定用哪个客户端抓数据），found_via 是发现渠道（search=关键词/榜单采集、
+    # hn=Show HN、hellogithub=HelloGitHub 月刊）。只在 INSERT 写入，UPDATE 分支
+    # 不碰它：溯源记首次发现，后续轮次再采到不改写。存量默认 'search'。
+    """
+    ALTER TABLE projects ADD COLUMN found_via TEXT NOT NULL DEFAULT 'search';
+    """,
 ]
 
 # 列表查询只取展示所需列，避免拖读 readme/readme_zh/readme_en 等大字段
@@ -225,7 +232,7 @@ _LIST_COLS = (
     "id, full_name, name, owner, description, homepage, stars, language, pushed_at, "
     "html_url, topics, platforms, system_requirements, download_url, zh_friendly, "
     "category, major_version, lang, assets, assets_probed, "
-    "first_seen_at, last_recommended_at, categories, source, hidden, "
+    "first_seen_at, last_recommended_at, categories, source, hidden, found_via, "
     # 中文 README 标记（与「中文友好」是两套口径）：卡片徽标据此区分
     # 「中文文档」（真有 readme_zh）与「中文友好」（仅简介/README 含中文）
     "(readme_zh IS NOT NULL AND readme_zh != '') AS has_zh_readme"
@@ -853,8 +860,8 @@ class Database:
                         download_url, zh_friendly, category, major_version,
                         first_seen_at, last_recommended_at, last_round_id,
                         readme, assets, lang, readme_zh, readme_en, ml_probed, categories,
-                        ml_variants_at, readme_variants, source)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ml_variants_at, readme_variants, source, found_via)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (
                         p["full_name"], p["name"], p["owner"], p.get("description", ""),
                         p.get("homepage", ""), p["stars"], p.get("language", ""),
@@ -879,6 +886,8 @@ class Database:
                         p.get("ml_variants_at", ""),
                         p.get("readme_variants", ""),
                         p.get("source") or "github",
+                        # 溯源只写一次：UPDATE 分支不含此列，后续轮次不改写
+                        p.get("found_via") or "search",
                     ),
                 )
                 self._conn.commit()

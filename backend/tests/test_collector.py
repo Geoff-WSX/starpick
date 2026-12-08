@@ -99,6 +99,7 @@ def test_collect_once_inserts_projects(tmp_path):
     assert snap["backfill_done"] == 2  # wait_backfill 后回填完成
     row = db.project_exists("org/app-a")
     assert row is not None
+    assert row["found_via"] == "search"   # 默认溯源=关键词/榜单采集
     assert "Windows" in _json(row["platforms"])
     assert "macOS" in _json(row["platforms"])
     assert row["zh_friendly"] == 1
@@ -181,6 +182,10 @@ def test_collect_once_stars_double_recommends(tmp_path):
     first = FakeClient([_item("org/app-a", 5000)])
     Collector(cfg, db, first).collect_once()
 
+    # 溯源只写一次：手动改成 hn 后，再推荐更新不得改写回 search
+    db._conn.execute("UPDATE projects SET found_via='hn'")
+    db._conn.commit()
+
     # 第二轮 stars 翻倍 → 允许再次推荐（更新而非跳过）
     second = FakeClient([_item("org/app-a", 20000)])
     collector = Collector(cfg, db, second)
@@ -188,6 +193,7 @@ def test_collect_once_stars_double_recommends(tmp_path):
     collector.wait_backfill()
     assert summary["stats"]["updated"] == 1
     assert db.count_projects() == 1  # 仍是 1 条（更新而非新增）
+    assert db.project_exists("org/app-a")["found_via"] == "hn"
 
 
 def test_collect_once_antireentry_skips(tmp_path):
@@ -840,6 +846,7 @@ def test_discovery_hn_channel_bypasses_star_floor(tmp_path, monkeypatch):
     row = db.project_exists("hn-org/fresh-show")
     assert row is not None and row["category"] == "影视"
     assert row["stars"] == 5          # 证明没被 min_stars=500 过滤掉
+    assert row["found_via"] == "hn"   # 溯源记首次发现渠道
     assert db.project_exists("hn-org/archived-one") is None
     assert db.project_exists("hn-org/missing-404") is None
 
@@ -916,4 +923,5 @@ def test_discovery_hellogithub_channel(tmp_path, monkeypatch):
     row = db.project_exists("hg-org/zh-tool")
     assert row is not None and row["category"] == "影视"
     assert row["stars"] == 3          # 证明绕过了 min_stars=500
+    assert row["found_via"] == "hellogithub"
     assert db.project_exists("hg-org/archived-one") is None

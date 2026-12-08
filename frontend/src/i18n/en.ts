@@ -79,6 +79,7 @@ export default {
   card_zh_friendly_tip: 'Official Chinese docs or notes available (site/repo)',
   card_zh_doc: 'Chinese README',
   card_zh_doc_tip: 'Repo ships a Chinese README; the detail page opens it by default',
+  card_via_tip: 'First discovered via {v} (a discovery channel, not the hosting source)',
   card_hide_tip: 'Not interested: hide this project (restore via the "Show hidden" filter)',
   card_unhide_tip: 'Unhide (back to the normal list)',
   card_no_desc: '(no description)',

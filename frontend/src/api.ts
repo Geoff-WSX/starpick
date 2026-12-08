@@ -123,6 +123,8 @@ export interface Project {
   hidden?: boolean
   /** 真有中文 README（readme_zh 非空）：与 zh_friendly 两套口径，卡片徽标据此区分 */
   has_zh_readme?: boolean
+  /** 发现渠道溯源：search=关键词/榜单采集、hn=Show HN、hellogithub=HelloGitHub 月刊 */
+  found_via?: string
 }
 
 export interface ProjectDetail extends Project {

@@ -79,6 +79,7 @@ export default {
   card_zh_friendly_tip: '官方提供中文文档或说明（官网/仓库），对中文用户友好',
   card_zh_doc: '中文文档',
   card_zh_doc_tip: '仓库自带中文版 README，详情页默认展示中文',
+  card_via_tip: '最初由 {v} 渠道发现（发现渠道，非托管来源）',
   card_hide_tip: '不感兴趣：隐藏该项目（可在筛选区「显示已隐藏」恢复）',
   card_unhide_tip: '取消隐藏（回到正常列表）',
   card_no_desc: '（无简介）',

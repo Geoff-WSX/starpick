@@ -971,6 +971,15 @@ a:hover {
   border-color: var(--ok);
   color: #fff;
 }
+/* 发现渠道溯源徽标（Show HN / HelloGitHub）：虚线边 + 次级色，
+   与实心的分类/中文徽标区分——它是「从哪听说的」，不是项目属性 */
+.tag.via {
+  color: var(--text-dim);
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+  font-size: 11px;
+}
 /* ---- 其它安装方式（npm / Flathub 渠道 chip，点击复制命令） ---- */
 .channels-row {
   align-items: center;

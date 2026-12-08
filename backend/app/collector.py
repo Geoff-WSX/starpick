@@ -915,6 +915,7 @@ class Collector:
             for cat in hits:
                 cand = _to_candidate(meta, cat)
                 cand["hn_vetted"] = True
+                cand["found_via"] = "hn"
                 candidates.append(cand)
             matched_names.add(bare)
             hn_matched += 1
@@ -951,6 +952,7 @@ class Collector:
             for cat in hits:
                 cand = _to_candidate(item, cat)
                 cand["hg_vetted"] = True
+                cand["found_via"] = "hellogithub"
                 candidates.append(cand)
             matched_names.add(bare)
             hg_matched += 1
@@ -1651,6 +1653,8 @@ def _to_candidate(item: dict, category: str) -> dict:
         "html_url": item.get("html_url") or "",
         "topics": item.get("topics") or [],
         "category": category,
+        # 溯源：默认关键词/榜单采集；发现轮渠道候选在 _run_discovery 里覆盖
+        "found_via": item.get("found_via") or "search",
     }
 
 

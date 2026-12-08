@@ -357,7 +357,7 @@ GitHub 链接喂现有管线，主键不变）与 **enrichment 源**（给存量
 - **`get_latest_daily_pick()` / `pick_shuffle()` 必须带 `is_favorite` 与 `has_update`**（子查询取，不改 schema），否则精选条的收藏星标和新版徽标没数据。
 - 日期显示相对时间（`pick_today` / `pick_days_ago`），「换一批」后显示 `pick_shuffled` 而不是沿用旧日期。
 
-## HN 发现渠道与安装渠道 enrichment（2026-12 落地）
+## 发现渠道与安装渠道 enrichment（2026-12 落地）
 
 **HN Show HN 进发现轮**（`collector._hn_github_repos`）：免密钥、可直连、不占
 GitHub 配额。常量 `_HN_MIN_POINTS=20 / _HN_LOOKBACK_HOURS=168 / _HN_MAX_PAGES=2`
@@ -366,6 +366,14 @@ GitHub 配额。常量 `_HN_MIN_POINTS=20 / _HN_LOOKBACK_HOURS=168 / _HN_MAX_PAG
 `hn_vetted` 候选在 `_filter_stars` 里跳过（Show HN 新库几天龄够不到 min_stars，
 社区点赞就是质量信号；有测试锁定 5 星项目能入库）。任一页拉取失败即停，
 已拿到的照用——HN 是加分渠道，不能拖垮发现轮。
+
+**项目级溯源 `found_via`（v23 列）**：记「最初从哪个发现渠道听说的」，取值
+`search`（关键词/榜单采集，存量默认）/ `hn` / `hellogithub`。与 `source`（托管
+平台，决定用哪个客户端抓数据）是两回事——HN/月刊只是线索，项目本体仍是
+GitHub 仓库，`source` 不变，**来源筛选组里不会出现 HN/HelloGitHub**。**只在
+INSERT 写入**（upsert 的 UPDATE 分支不含此列），star 翻倍再推荐等更新路径
+不改写溯源（有测试锁定）。卡片上非 search 渠道显示虚线徽标（Show HN /
+HelloGitHub，品牌名不翻译），tooltip 说明「发现渠道，非托管来源」。
 
 **HelloGitHub 月刊进发现轮**（`collector._fetch_hellogithub_issue`，2026-12）：
 中文人工策展榜单，与「中文友好」定位同受众。要点：

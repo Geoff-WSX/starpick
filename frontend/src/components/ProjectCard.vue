@@ -54,6 +54,12 @@ async function toggleFavorite() {
   }
 }
 
+/** 发现渠道溯源徽标文案：品牌名不翻译（与 SOURCE_LABELS 同一原则） */
+const VIA_LABELS: Record<string, string> = {
+  hn: 'Show HN',
+  hellogithub: 'HelloGitHub',
+}
+
 const categoryColor = computed(() => {
   const map: Record<string, string> = {
     影视: '#f472b6',
@@ -179,6 +185,13 @@ function openInstallPrompt() {
            避免用户把「中文友好」误读成「点进去有中文文档」 -->
       <span v-if="project.has_zh_readme" class="tag zh zh-doc" :title="t('card_zh_doc_tip')">{{ t('card_zh_doc') }}</span>
       <span v-else-if="project.zh_friendly" class="tag zh" :title="t('card_zh_friendly_tip')">{{ t('card_zh_friendly') }}</span>
+      <!-- 发现渠道溯源徽标：只在非 search 渠道显示（Show HN / HelloGitHub 月刊）。
+           品牌名不翻译；tooltip 说明它是「发现渠道」而非托管来源，避免和来源徽标混淆 -->
+      <span
+        v-if="project.found_via && project.found_via !== 'search'"
+        class="tag via"
+        :title="t('card_via_tip').replace('{v}', VIA_LABELS[project.found_via] ?? project.found_via)"
+      >{{ VIA_LABELS[project.found_via] ?? project.found_via }}</span>
       <span v-for="p in project.platforms" :key="p" class="tag platform">{{ p }}</span>
       <span class="tag">{{ t('card_update').replace('{date}', formatDate(project.pushed_at)) }}</span>
     </div>
