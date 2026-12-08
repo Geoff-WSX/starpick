@@ -201,7 +201,7 @@ _SCHEMAS: list[str] = [
     """
     CREATE INDEX IF NOT EXISTS idx_projects_source ON projects(source);
     """,
-    # v22：「不感兴趣」隐藏标记。推荐系统原先没有任何用户反馈入口——分类
+    # v21：「不感兴趣」隐藏标记。推荐系统原先没有任何用户反馈入口——分类
     # 准确率只能靠作者手动修关键词表，用户看到不想看的项目唯一手段是
     # 「清除分类项目」整批删（不可逆）。hidden 让用户逐个排除：
     # 列表/搜索/精选/相似推荐/计数全部默认排除，筛选区「显示已隐藏」可看可恢复。
@@ -209,6 +209,13 @@ _SCHEMAS: list[str] = [
     """
     ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
     CREATE INDEX IF NOT EXISTS idx_projects_hidden ON projects(hidden);
+    """,
+    # v22：其它安装渠道（npm 包 / Flathub 应用，JSON）。
+    # '' = 还没探过；'{}' = 探过但确实没有渠道（与 readme_variants 同一约定，
+    # 区分「没跑过」和「跑了没有」，启动回填据此重试网络抖动失败的）。
+    # 仅详情页消费，**不进 _LIST_COLS**（列表接口不拖这个字段）。
+    """
+    ALTER TABLE projects ADD COLUMN install_channels TEXT NOT NULL DEFAULT '';
     """,
 ]
 
@@ -1017,6 +1024,24 @@ class Database:
             )
             self._conn.commit()
             return cur.rowcount > 0
+
+    def list_projects_for_channels(self) -> list[dict]:
+        """待探安装渠道的项目（install_channels=''），只取探测所需字段。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, full_name, name, language, platforms FROM projects "
+                "WHERE install_channels=''"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def save_install_channels(self, project_id: int, channels_json: str) -> None:
+        """落库渠道探测结果（'{}' = 探过但无渠道；调用方保证失败时不调本方法）。"""
+        with self._lock:
+            self._conn.execute(
+                "UPDATE projects SET install_channels=? WHERE id=?",
+                (channels_json, project_id),
+            )
+            self._conn.commit()
 
     def count_projects_with_assets(self) -> int:
         """已有安装包记录的**可见**项目数（assets 探测回填的变更信号，供前端自动刷新）。"""

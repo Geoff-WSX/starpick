@@ -26,6 +26,7 @@ import {
   type Project,
   type ProjectDetail,
 } from '../api'
+import { copyText } from '../installPrompt'
 import InstallPromptModal from '../components/InstallPromptModal.vue'
 
 const props = defineProps<{ id: string }>()
@@ -40,6 +41,22 @@ const currentOS = detectOS()
 const source = computed(() => projectSource(detail.value ?? {}))
 const showSourceBadge = computed(() => source.value !== 'github')
 const sourceLabel = computed(() => SOURCE_LABELS[source.value] ?? source.value)
+
+/** 其它安装渠道（npm 包 / Flathub 应用）：启动回填反查包元数据指回本仓库才认 */
+const channels = computed(() => detail.value?.install_channels ?? {})
+const hasChannels = computed(() => Boolean(channels.value.npm || channels.value.flathub))
+
+/** 渠道命令复制：点击 chip 复制对应安装命令 */
+const channelCopied = ref('')
+async function copyChannel(kind: 'npm' | 'flathub') {
+  const cmd = kind === 'npm'
+    ? `npm i ${channels.value.npm?.package ?? ''}`
+    : `flatpak install flathub ${channels.value.flathub?.app_id ?? ''}`
+  if (await copyText(cmd)) {
+    channelCopied.value = kind
+    setTimeout(() => { channelCopied.value = '' }, 1500)
+  }
+}
 
 /** 当前系统匹配的安装包（下载区默认项） */
 const matchedAssets = computed(() => {
@@ -595,13 +612,41 @@ function back() {
             {{ detail.lang === 'zh' ? t('filter_zh') : t('filter_en') }}
           </span>
           <span v-if="detail.language" class="tag lang">{{ detail.language }}</span>
-          <span v-if="detail.zh_friendly" class="tag zh" :title="t('detail_zh_friendly_tip')">{{ t('card_zh_friendly') }}</span>
+          <span v-if="detail.readme_zh" class="tag zh zh-doc" :title="t('card_zh_doc_tip')">{{ t('card_zh_doc') }}</span>
+          <span v-else-if="detail.zh_friendly" class="tag zh" :title="t('detail_zh_friendly_tip')">{{ t('card_zh_friendly') }}</span>
           <span v-for="p in detail.platforms" :key="p" class="tag platform">{{ p }}</span>
           <span class="tag">{{ t('detail_update').replace('{date}', formatDate(detail.pushed_at)) }}</span>
         </div>
 
         <div v-if="detail.system_requirements.length" class="meta-row">
           <span v-for="r in detail.system_requirements" :key="r" class="tag req" :title="mapReqLabel(r)">{{ mapReqLabel(r) }}</span>
+        </div>
+
+        <!-- 其它安装方式：npm 包 / Flathub 应用（启动回填反查包元数据指回本仓库才认）。
+             点击 chip 复制安装命令；月下载量来自 npm 搜索响应。 -->
+        <div v-if="hasChannels" class="meta-row channels-row">
+          <span class="channels-label">{{ t('detail_channels') }}</span>
+          <button
+            v-if="channels.npm"
+            class="channel-chip"
+            :class="{ copied: channelCopied === 'npm' }"
+            :title="channelCopied === 'npm' ? t('detail_channel_copied') : t('detail_channel_copy_tip')"
+            @click="copyChannel('npm')"
+          >
+            <code>npm i {{ channels.npm.package }}</code>
+            <span v-if="channels.npm.monthly" class="channel-extra">
+              {{ t('detail_npm_monthly').replace('{n}', formatStars(channels.npm.monthly)) }}
+            </span>
+          </button>
+          <button
+            v-if="channels.flathub"
+            class="channel-chip"
+            :class="{ copied: channelCopied === 'flathub' }"
+            :title="channelCopied === 'flathub' ? t('detail_channel_copied') : t('detail_channel_copy_tip')"
+            @click="copyChannel('flathub')"
+          >
+            <code>flatpak install flathub {{ channels.flathub.app_id }}</code>
+          </button>
         </div>
 
         <!-- 动作区：主操作居左，辅助动作右对齐；收藏并入行首，不再独占一行 -->

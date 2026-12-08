@@ -19,6 +19,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import requests
+
+from .channels import extract_github_repos, probe_channels
 from .config import Config
 from .db import Database
 from .github_api import GitHubClient, GitHubError
@@ -763,6 +766,47 @@ class Collector:
                 cats.setdefault(row["name"], kws)
         return compile_category_patterns(cats)
 
+    # ---- HN Show HN 发现渠道（2026-12）----
+    # 免密钥、可直连、不占 GitHub 配额。回看窗口独立于 discovery_created_hours：
+    # HN 发帖节奏比 GitHub 新建仓库稀（points>10 约 1.7 条/天），72h 窗口捞不到几条。
+    _HN_API = "https://hn.algolia.com/api/v1/search"
+    _HN_MIN_POINTS = 20
+    _HN_LOOKBACK_HOURS = 168
+    _HN_MAX_PAGES = 2
+
+    def _hn_github_repos(self) -> list[str]:
+        """拉近 7 天 Show HN（points>20），提取 github.com 直链仓库（去重保序）。
+
+        任何一页失败即停（已拿到的照用）——HN 是加分渠道，不能拖垮发现轮。
+        """
+        since = int(
+            (datetime.now(timezone.utc) - timedelta(hours=self._HN_LOOKBACK_HOURS))
+            .timestamp()
+        )
+        hits: list[dict] = []
+        for page in range(self._HN_MAX_PAGES):
+            try:
+                resp = requests.get(
+                    self._HN_API,
+                    params={
+                        "tags": "show_hn",
+                        "numericFilters":
+                            f"points>{self._HN_MIN_POINTS},created_at_i>{since}",
+                        "hitsPerPage": 100,
+                        "page": page,
+                    },
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                batch = (resp.json() or {}).get("hits") or []
+            except Exception as exc:  # 含网络/JSON 解析：渠道降级，不影响主流程
+                log.warning("HN 发现渠道拉取失败（page=%d）: %s", page, exc)
+                break
+            if not batch:
+                break
+            hits.extend(batch)
+        return extract_github_repos(hits)
+
     def _run_discovery(self, round_id: int, min_stars: int | None = None) -> dict[str, Any]:
         """发现轮：1~2 次搜索请求发现近期创建的高星新仓库，本地按分类关键词归类。
 
@@ -803,11 +847,45 @@ class Collector:
             message=f"发现轮：{len(items)} 个新仓库，{len(matched_names)} 个命中分类关键词",
         )
         log.info("发现轮：新仓库 %d 个，命中分类 %d 个", len(items), len(matched_names))
+
+        # HN Show HN 发现渠道（2026-12）：免密钥、可直连、不占 GitHub 配额。
+        # 只收 github.com 直链（实测约 24% 的帖），points 门槛替代 star 门槛——
+        # Show HN 项目常只有几天龄，够不到 min_stars，社区点赞就是它的质量信号。
+        hn_repos = self._hn_github_repos()
+        hn_matched = 0
+        for repo in hn_repos:
+            if repo in matched_names:
+                continue
+            try:
+                meta = self.client.get_repository(repo)
+            except GitHubError as exc:
+                log.warning("HN 渠道取元数据失败 %s: %s", repo, exc)
+                continue
+            if not meta or meta.get("archived"):
+                continue
+            bare = meta.get("full_name") or repo   # 用 API 返回的真实大小写做主键
+            if bare in matched_names or self.db.project_exists(bare) is not None:
+                continue
+            hits = _match_categories(meta, patterns)
+            if not hits:
+                continue
+            for cat in hits:
+                cand = _to_candidate(meta, cat)
+                cand["hn_vetted"] = True
+                candidates.append(cand)
+            matched_names.add(bare)
+            hn_matched += 1
+        if hn_repos:
+            log.info("发现轮 HN 渠道：直链仓库 %d 个，命中分类 %d 个",
+                     len(hn_repos), hn_matched)
+
         stats: dict[str, Any] = {
             "mode": "discovery",
             "candidates": len(candidates),
             "discovered": len(items),
             "matched": len(matched_names),
+            "hn_repos": len(hn_repos),
+            "hn_matched": hn_matched,
             "filter_used": {"min_stars": min_stars,
                             "discovery_created_hours": self.cfg.discovery_created_hours},
         }
@@ -1201,6 +1279,62 @@ class Collector:
         finally:
             self._backfill_all_lock.release()
 
+    # ---------------- 安装渠道回填（npm / Flathub，2026-12） ----------------
+    _CHANNEL_WORKERS = 4
+
+    def backfill_install_channels(self) -> None:
+        """启动后台回填：给未探过的项目探测 npm / Flathub 安装渠道。
+
+        - 门控省请求：npm 只探 JS/TS 项目、Flathub 只探 platforms 含 Linux 的
+          （见 `channels.probe_channels`），其余语言/平台不浪费请求
+        - 网络失败保持 `install_channels=''`（未探），下次启动重试；确认无渠道
+          写 `'{}'`——与 readme_variants 同一约定
+        - 不占 GitHub 配额：npm/Flathub 走独立 requests
+        """
+        rows = self.db.list_projects_for_channels()
+        if not rows:
+            log.info("安装渠道回填：无待探项目")
+            return
+        log.info("安装渠道回填启动：%d 个待探项目", len(rows))
+        done = matched = 0
+        pool = ThreadPoolExecutor(max_workers=self._CHANNEL_WORKERS)
+        try:
+            futs = [pool.submit(self._probe_one_channels, r) for r in rows]
+            for fut in as_completed(futs):
+                done += 1
+                try:
+                    if fut.result():
+                        matched += 1
+                except Exception:
+                    log.exception("安装渠道回填任务异常")
+        finally:
+            pool.shutdown(wait=True)
+        log.info("安装渠道回填结束：探 %d 个，命中渠道 %d 个", done, matched)
+
+    def _probe_one_channels(self, row: dict) -> bool:
+        """单项目渠道探测；返回是否命中至少一个渠道。
+
+        网络失败只记一行 warning 并保持 `install_channels=''`（未探），
+        下次启动重试——不打 traceback（2008 个项目逐个超时会把日志淹了）。
+        """
+        platforms = row.get("platforms") or []
+        if isinstance(platforms, str):
+            try:
+                platforms = json.loads(platforms) if platforms else []
+            except json.JSONDecodeError:
+                platforms = []
+        try:
+            channels = probe_channels(
+                row["full_name"], row["name"], row.get("language") or "", platforms,
+            )
+        except Exception as exc:
+            log.warning("安装渠道探测失败 %s: %s", row["full_name"], exc)
+            return False
+        self.db.save_install_channels(
+            row["id"], json.dumps(channels, ensure_ascii=False),
+        )
+        return bool(channels)
+
     # ---------------- 筛选 ----------------
     def _filter_stars(self, enriched: list[dict], explicit_min_stars: int | None) -> list[dict]:
         """代码层热度兜底：按项目来源各自的阈值过滤（0=不限）。
@@ -1211,6 +1345,11 @@ class Collector:
         out = []
         thresholds: dict[str, int] = {}
         for c in enriched:
+            # HN Show HN 渠道：points 门槛已替代 star 门槛（新库几天龄够不到
+            # min_stars），不再按星数二次过滤
+            if c.get("hn_vetted"):
+                out.append(c)
+                continue
             src = c.get("source") or "github"
             if src not in thresholds:
                 thresholds[src] = self._source_min_stars(src, explicit_min_stars)

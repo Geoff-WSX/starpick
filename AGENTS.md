@@ -357,9 +357,33 @@ GitHub 链接喂现有管线，主键不变）与 **enrichment 源**（给存量
 - **`get_latest_daily_pick()` / `pick_shuffle()` 必须带 `is_favorite` 与 `has_update`**（子查询取，不改 schema），否则精选条的收藏星标和新版徽标没数据。
 - 日期显示相对时间（`pick_today` / `pick_days_ago`），「换一批」后显示 `pick_shuffled` 而不是沿用旧日期。
 
+## HN 发现渠道与安装渠道 enrichment（2026-12 落地）
+
+**HN Show HN 进发现轮**（`collector._hn_github_repos`）：免密钥、可直连、不占
+GitHub 配额。常量 `_HN_MIN_POINTS=20 / _HN_LOOKBACK_HOURS=168 / _HN_MAX_PAGES=2`
+（HN 发帖节奏稀，72h 窗口捞不到几条，故独立于 discovery_created_hours）。
+只收 github.com 直链（实测约 24% 的帖）；**points 门槛替代 star 门槛**——
+`hn_vetted` 候选在 `_filter_stars` 里跳过（Show HN 新库几天龄够不到 min_stars，
+社区点赞就是质量信号；有测试锁定 5 星项目能入库）。任一页拉取失败即停，
+已拿到的照用——HN 是加分渠道，不能拖垮发现轮。
+
+**安装渠道 enrichment**（`app/channels.py` + `projects.install_channels` v22 列）：
+给存量项目挂 npm 包 / Flathub 应用，详情页「其它安装方式」点击复制安装命令。
+
+- **匹配必须反查包元数据指回本仓库**：npm 看 `links.repository`、Flathub 看
+  appstream 的 `urls.vcs_browser`，归一化后等于本项目 full_name 才认。只按名字
+  匹配会被同名抢注误配（npm 的 vue 包指向 vuejs/core 而非 vuejs/vue）。
+  Flathub 搜索响应**没有仓库字段**，必须二次请求 appstream（最多 3 个候选）；
+  且搜索是 **POST**（GET 返 405）。
+- **门控省请求**：npm 只探 JS/TS、Flathub 只探 platforms 含 Linux（`probe_channels`）。
+- **列约定同 readme_variants**：`''`=未探（启动回填重试），`'{}'`=探过确无渠道。
+  网络失败保持 `''` 且只记一行 warning（不打 traceback，否则逐项目超时淹日志）。
+- 启动后台线程 `backfill-channels` 并发 4 回填；不占 GitHub 配额（独立 requests）。
+- **不进 `_LIST_COLS`**：仅详情页消费，列表接口不拖这个字段。
+
 ## 「不感兴趣」隐藏与中文文档徽标（2026-12 落地）
 
-- `projects.hidden`（v22 迁移）：用户级单项目排除标记，补的是「推荐系统没有用户反馈
+- `projects.hidden`（v21 迁移）：用户级单项目排除标记，补的是「推荐系统没有用户反馈
   入口」——此前分类不准时用户唯一手段是「清除分类项目」整批删（不可逆）。
 - **只影响展示面**：列表/搜索/精选/相似推荐/分类计数/来源计数/stats 总数默认排除
   hidden；`search_projects(show_hidden=True)` 是**仅隐藏视图**（筛选区「隐藏 /

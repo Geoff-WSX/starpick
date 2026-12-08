@@ -354,6 +354,21 @@ class GitHubClient:
             "assets": assets,
         }
 
+    def get_repository(self, full_name: str) -> dict | None:
+        """单仓库元数据（HN 发现渠道补全用）。404/451 返回 None，其余异常上抛。
+
+        返回原始 GitHub 语义字典（stargazers_count/topics/description/…），
+        调用方按 `_to_candidate` 的兼容规则消费（stars 键由 collector 映射）。
+        """
+        self.core_limiter.acquire()
+        try:
+            resp = self._request("GET", f"{API_BASE}/repos/{full_name}")
+        except GitHubError as exc:
+            if exc.kind in ("not_found",):
+                return None
+            raise
+        return resp.json()
+
     # ---------------- README ----------------
     # 项目自带多语言 README 的兜底文件名名单：仅在默认 README 里解析不出语言切换
     # 链接时使用（大小写敏感、只查仓库根，按实测出现频率排序）

@@ -454,6 +454,11 @@ async def lifespan(app: FastAPI):
         threading.Thread(
             target=state.collector.backfill_all, daemon=True, name="backfill-all"
         ).start()
+        # 安装渠道（npm/Flathub）回填：独立 requests 不占 GitHub 配额，门控后请求量可控
+        threading.Thread(
+            target=state.collector.backfill_install_channels,
+            daemon=True, name="backfill-channels",
+        ).start()
     yield
     watchdog_stop.set()
     scheduler.shutdown(wait=False)
@@ -516,6 +521,8 @@ class ProjectDetailOut(ProjectOut):
     # 中/英之外的语言变体（语言键 → 正文），采集时按 README 声明全量入库
     readme_variants: dict[str, str] = {}
     release_notes: str = ""
+    # 其它安装渠道（npm 包 / Flathub 应用）：启动回填探测，反查包元数据指回本仓库才认
+    install_channels: dict[str, Any] = {}
     # mirror_prefixes 继承自 ProjectOut：前端渲染 README 图片与下载加速共用
 
 
@@ -1109,7 +1116,20 @@ def _project_detail_out(row) -> ProjectDetailOut:
         readme_en=row["readme_en"] or "",
         readme_variants=_variants_of(row),
         release_notes=row["release_notes"] or "",
+        install_channels=_channels_of(row),
     )
+
+
+def _channels_of(row) -> dict[str, Any]:
+    """install_channels 列（JSON）→ dict；未探/异常/空值返回空字典。"""
+    raw = row["install_channels"] if "install_channels" in row.keys() else ""
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        return {}
 
 
 def _variants_of(row) -> dict[str, str]:

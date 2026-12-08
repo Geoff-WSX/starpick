@@ -133,6 +133,12 @@ export interface ProjectDetail extends Project {
   readme_en: string
   /** 中/英之外的语言变体（语言键 → 正文）：采集时按 README 声明全量入库，点开即显示 */
   readme_variants?: Record<string, string>
+  /** 其它安装渠道（启动回填探测，反查包元数据指回本仓库才认）：
+   *  npm = {package, monthly}；flathub = {app_id, name} */
+  install_channels?: {
+    npm?: { package: string; monthly: number }
+    flathub?: { app_id: string; name: string }
+  }
   /** 国内镜像前缀列表：README 图片直链在部分网络无法访问时替换为镜像 */
   mirror_prefixes: string[]
   /** 是否已收藏（收藏页 / 详情页收藏按钮） */

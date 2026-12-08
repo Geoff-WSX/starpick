@@ -13,11 +13,16 @@ _NOW = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 class FakeClient:
     """模拟 GitHub 搜索与二次抓取。"""
 
-    def __init__(self, items=None):
+    def __init__(self, items=None, repos=None):
         self.items = items or []
+        self.repos = repos or {}
         self.search_calls = 0
         self.last_query = ""
         self.readme_calls = 0  # README 抓取计数（跳过逻辑验证用）
+
+    def get_repository(self, full_name):
+        """HN 发现渠道补元数据用；未登记的仓库返回 None（模拟 404）。"""
+        return self.repos.get(full_name)
 
     def search_repositories(self, query, per_page=20, max_items=200):
         self.search_calls += 1
@@ -734,7 +739,7 @@ def test_manual_filter_zero_means_unlimited(tmp_path):
     assert db.project_exists("org/app-c") is not None
 
 
-def test_discovery_round_matches_categories_locally(tmp_path):
+def test_discovery_round_matches_categories_locally(tmp_path, monkeypatch):
     """发现轮：单次 created:> 查询 + 本地分类关键词匹配；无关仓库不入库。"""
     import json
 
@@ -746,6 +751,7 @@ def test_discovery_round_matches_categories_locally(tmp_path):
     cfg = _single_cfg()
     cfg.categories = {"影视": ["追剧"]}
     collector = Collector(cfg, db, client)
+    monkeypatch.setattr(collector, "_hn_github_repos", lambda: [])  # 隔离外网
     summary = collector.collect_once(source="discovery", discovery_only=True)
     collector.wait_backfill()
 
@@ -766,17 +772,18 @@ def test_discovery_round_matches_categories_locally(tmp_path):
     assert json.loads(db.last_round()["stats"])["mode"] == "discovery"
 
 
-def test_discovery_round_empty_is_success(tmp_path):
+def test_discovery_round_empty_is_success(tmp_path, monkeypatch):
     """发现轮空结果是常态（近期没有命中关键词的新仓库），必须算成功而非失败。"""
     db = Database(tmp_path / "test.db")
     collector = Collector(_single_cfg(), db, FakeClient([]))
+    monkeypatch.setattr(collector, "_hn_github_repos", lambda: [])  # 隔离外网
     summary = collector.collect_once(source="discovery", discovery_only=True)
     assert summary["status"] == "success"
     assert summary["stats"]["inserted"] == 0
     assert db.last_round()["status"] == "success"
 
 
-def test_discovery_word_boundary_no_false_match(tmp_path):
+def test_discovery_word_boundary_no_false_match(tmp_path, monkeypatch):
     """英文关键词按整词匹配：rag 不应误配 rags/storage，agent 命中 ai agent。"""
     db = Database(tmp_path / "test.db")
     cfg = _single_cfg()
@@ -786,11 +793,55 @@ def test_discovery_word_boundary_no_false_match(tmp_path):
         {**_item("org/ai-agent-x", 5000), "description": "An AI agent framework"},
     ])
     collector = Collector(cfg, db, client)
+    monkeypatch.setattr(collector, "_hn_github_repos", lambda: [])  # 隔离外网
     collector.collect_once(source="discovery", discovery_only=True)
     collector.wait_backfill()
     assert db.project_exists("org/storage-mgr") is None
     row = db.project_exists("org/ai-agent-x")
     assert row is not None and row["category"] == "AI工具"
+
+
+def test_discovery_hn_channel_bypasses_star_floor(tmp_path, monkeypatch):
+    """HN Show HN 渠道：points 门槛替代 star 门槛（2026-12 新增）。
+
+    Show HN 项目常只有几天龄、star 个位数，够不到 min_stars；社区点赞就是
+    质量信号，所以 hn_vetted 候选不过 _filter_stars。同时验证：只收
+    github 直链仓库、已入库的不重复加、归档仓库跳过。
+    """
+    db = Database(tmp_path / "test.db")
+    cfg = _single_cfg()          # min_stars=500
+    cfg.categories = {"影视": ["追剧"]}
+    client = FakeClient(
+        items=[],                # GitHub 搜索空：候选全部来自 HN 渠道
+        repos={
+            # 5 星但 HN 背书 → 应入库（star 门槛被绕过）
+            "hn-org/fresh-show": {
+                **_item("hn-org/fresh-show", 5),
+                "description": "一个追剧神器 anime streaming",
+            },
+            # 归档仓库 → 跳过
+            "hn-org/archived-one": {
+                **_item("hn-org/archived-one", 9000), "archived": True,
+                "description": "一个追剧神器",
+            },
+        },
+    )
+    collector = Collector(cfg, db, client)
+    monkeypatch.setattr(
+        collector, "_hn_github_repos",
+        lambda: ["hn-org/fresh-show", "hn-org/archived-one", "hn-org/missing-404"],
+    )
+    summary = collector.collect_once(source="discovery", discovery_only=True)
+    collector.wait_backfill()
+
+    assert summary["status"] == "success"
+    assert summary["stats"]["hn_repos"] == 3
+    assert summary["stats"]["hn_matched"] == 1
+    row = db.project_exists("hn-org/fresh-show")
+    assert row is not None and row["category"] == "影视"
+    assert row["stars"] == 5          # 证明没被 min_stars=500 过滤掉
+    assert db.project_exists("hn-org/archived-one") is None
+    assert db.project_exists("hn-org/missing-404") is None
 
 
 def test_build_category_queries_quotes_english_phrases():

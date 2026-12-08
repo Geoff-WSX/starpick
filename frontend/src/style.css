@@ -971,6 +971,43 @@ a:hover {
   border-color: var(--ok);
   color: #fff;
 }
+/* ---- 其它安装方式（npm / Flathub 渠道 chip，点击复制命令） ---- */
+.channels-row {
+  align-items: center;
+}
+.channels-label {
+  font-size: 12px;
+  color: var(--text-dim);
+  flex: none;
+}
+.channel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-tint);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.channel-chip:hover {
+  border-color: var(--accent);
+}
+.channel-chip.copied {
+  border-color: var(--ok);
+  background: var(--ok-weak);
+}
+.channel-chip code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.channel-chip .channel-extra {
+  color: var(--text-dim);
+  font-size: 11px;
+}
 
 .platform {
   color: var(--ok);
