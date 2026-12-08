@@ -192,12 +192,32 @@ cli/framework/awesome 这类通用词，全库 28% 都能命中它。所以只�
 | **Framagit** | 连不上 | — |
 | **Bitbucket** | `/2.0/repositories` 搜索端点 404 | — |
 | **SourceForge** | 直连 403（反爬拦截） | — |
-| **Flathub / Snapcraft / Docker Hub / HuggingFace / npm / PyPI / F-Droid** | 部分可访问 | **定位不符**：这些是「软件分发站 / 包仓库 / 模型库」，不是代码托管。没有 star、没有 README 主体、`full_name` 概念不成立，「下载即用的软件」这个核心定位也无法映射。接进来只会污染数据模型 |
+| **Flathub / Snapcraft / Docker Hub / HuggingFace / npm / PyPI / F-Droid** | 部分可访问 | **定位不符**：这些是「软件分发站 / 包仓库 / 模型库」，不是代码托管。没有 star、没有 README 主体、`full_name` 概念不成立，「下载即用的软件」这个核心定位也无法映射。**当主来源**接进来只会污染数据模型——但 2026-12 实测它们可作 enrichment 源（见下节） |
 
 关键判别方法（以后再遇到候选平台，先跑这三步）：
 1. `curl` 搜索端点看返回的是 **JSON 还是 HTML**——假 200 返回 HTML 是常见陷阱（GitLink / CNB 都这样）
 2. **翻页比对**：`page=1` 与 `page=2` 是否返回不同数据（AtomGit 就死在这里）
 3. **星数量级抽样**：`sort=stars` 取前 10 条看最高星，低于 ~500 的平台对 STARPICK 没有推荐价值（Codeberg 是特例——它有 6993 星的 zig，且走「全站榜单」而非关键词搜索）
+
+### 非托管类免费检索源（2026-12 实测）
+
+上表拒绝分发站是拒绝**当主来源**。另两种用法不推翻该结论：**发现渠道**（提取
+GitHub 链接喂现有管线，主键不变）与 **enrichment 源**（给存量项目挂安装渠道/下载量）。
+
+| 源 | 实测 | 用途判定 |
+|---|---|---|
+| **HN Algolia（Show HN）** | GET JSON 免密钥、翻页有效；近 30 天 points>10 仅 **24% 直链 github.com**（其余指向官网/博客，repo 在正文里） | ✅ 发现渠道（只收直链 + points 门槛） |
+| **npm registry** | `/-/v1/search` 免密钥，带月下载量 | ✅ enrichment（JS 项目挂 npm 渠道） |
+| **Flathub v2** | 搜索是 **POST**（GET 返 405），免密钥 | ✅ enrichment（Linux 挂 Flatpak 渠道） |
+| Snapcraft | 免密钥但需 `Snap-Device-Series: 16` 头 | ⚠️ enrichment 候选 |
+| FSF 自由软件目录 | MediaWiki API 免密钥、翻页有效；条目链 homepage/VCS 不一定 GitHub | ⚠️ 补充发现源 |
+| PyPI | 单包 JSON 有、**搜索仅网页** | ⚠️ 只能按名匹配 |
+| Reddit r/selfhosted | 公开 `.json` 但**直连被墙**，需代理 | ⚠️ 代理恢复后复测 |
+| Docker Hub / F-Droid / HuggingFace | 直连被墙（11 月记录「部分可访问」） | 低优先 enrichment |
+| libraries.io | **401 强制 API key**（早年免密钥） | ❌ 除非申请 key |
+| AlternativeTo | 403 Cloudflare 人机验证 | ❌ |
+| OSS Insight | **API 已于 2026-12-04 关停**（410 gone） | ❌ 死了，别再试 |
+| trendshift / OpenHub / Product Hunt | 无公开 API / 需 key / 需 OAuth | ❌ |
 
 ## 界面国际化（2026-10-29 落地，v1.3 起）
 
